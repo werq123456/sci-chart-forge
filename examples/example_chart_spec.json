@@ -1,0 +1,70 @@
+{
+  "spec_version": "1.0",
+  "case_id": "example-source-value-chart-01",
+  "title": "Transcriptional & Pathway Response to MEK Inhibition (Illustrative Example)",
+  "journal_preset": "nature_double",
+  "palette": "okabe_ito",
+  "layout": {
+    "rows": 1,
+    "cols": 2,
+    "width_ratios": [1.15, 1.0]
+  },
+  "output_stem": "example_multipanel",
+  "export_formats": ["svg", "pdf", "png"],
+  "caption_note": "Illustrative synthetic example; row 17 (DUSP6, Trametinib replicate 4) is NA and excluded transparently (n=3).",
+  "sources": [
+    {"source_id": "EX1", "path": "example_expression.csv", "notes": "Synthetic replicate expression table"},
+    {"source_id": "EX2", "path": "example_heatmap.csv", "notes": "Synthetic pathway activity Z-score table"}
+  ],
+  "panels": [
+    {
+      "panel_id": "pA",
+      "panel_label": "A",
+      "title": "Target Gene mRNA Expression",
+      "chart_type": "grouped_bar",
+      "data_file": "example_expression.csv",
+      "x_column": "Gene",
+      "y_column": "RelExpr",
+      "category_column": "Treatment",
+      "aggregate": "mean",
+      "error_mode": "sd",
+      "error_definition": "Mean +/- SD (n=3-4 replicates)",
+      "show_points": true,
+      "show_n": true,
+      "x_label": "Target Gene",
+      "y_label": "Relative Expression",
+      "y_unit": "fold vs Vehicle",
+      "significance": [
+        {
+          "x_group": "CCND1",
+          "group_a": "Vehicle",
+          "group_b": "Trametinib 10nM",
+          "label": "***",
+          "p_value": 0.0002,
+          "source_ref": {"file": "example_expression.csv", "locator": "CCND1 rows 2-9", "evidence": "Illustrative pre-computed adj p=2e-4"}
+        },
+        {
+          "x_group": "DUSP6",
+          "group_a": "Vehicle",
+          "group_b": "Trametinib 10nM",
+          "label": "***",
+          "p_value": 0.0001,
+          "source_ref": {"file": "example_expression.csv", "locator": "DUSP6 rows 10-16", "evidence": "Illustrative pre-computed adj p=1e-4"}
+        }
+      ]
+    },
+    {
+      "panel_id": "pB",
+      "panel_label": "B",
+      "title": "Pathway Activity Z-Score",
+      "chart_type": "heatmap",
+      "data_file": "example_heatmap.csv",
+      "row_label_column": "Pathway",
+      "value_columns": ["Ctrl_0h", "EGF_2h", "EGF_6h", "Tram_6h"],
+      "colorbar_label": "Activity",
+      "colorbar_unit": "Z-score",
+      "center_zero": true,
+      "annotate_cells": true
+    }
+  ]
+}

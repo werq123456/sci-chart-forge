@@ -1,0 +1,29 @@
+{
+  "case_id": "example-source-value-chart-01",
+  "status": "completed",
+  "note": "ILLUSTRATIVE EXAMPLE ONLY — not an official hidden test output.",
+  "generated_at_utc": "2026-12-09T08:22:00+00:00",
+  "summary": "Rendered 2-panel editable scientific chart (grouped bar + points + error bars + significance brackets; diverging Z-score heatmap) with bidirectional SVG lineage and 6/6 audit checkpoints passed.",
+  "editable_sources": [
+    {"path": "examples/example_chart_output.svg", "filename": "example_chart_output.svg", "format": "svg", "exists": true},
+    {"path": "examples/example_chart_spec.json", "filename": "example_chart_spec.json", "format": "json", "exists": true}
+  ],
+  "exports": [
+    {"path": "/app/output/example_multipanel.pdf", "filename": "example_multipanel.pdf", "format": "pdf", "exists": true},
+    {"path": "/app/output/example_multipanel.png", "filename": "example_multipanel.png", "format": "png", "exists": true}
+  ],
+  "six_checkpoint_audit": {
+    "verdict": "PASS",
+    "checkpoints": {
+      "1_scientific_entities": {"status": "PASS"},
+      "2_spatial_layout": {"status": "PASS"},
+      "3_data_encoding": {"status": "PASS"},
+      "4_annotations_and_legend": {"status": "PASS"},
+      "5_editable_source": {"status": "PASS"},
+      "6_export_compliance": {"status": "PASS"}
+    }
+  },
+  "uncertainties": [
+    "Row 17 in example_expression.csv (DUSP6, Trametinib 10nM replicate 4) is NA and excluded transparently (n=3)."
+  ]
+}

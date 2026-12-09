@@ -1,0 +1,28 @@
+{
+  "edit_version": "1.0",
+  "source_svg": "example_chart_output.svg",
+  "case_id": "example-source-edit-02",
+  "operations": [
+    {
+      "op": "replace_text",
+      "match_text": "Target Gene mRNA Expression",
+      "new_text": "qRT-PCR Target Gene Expression",
+      "reason": "Specify assay modality in Panel A title per reviewer request.",
+      "source_ref": {"file": "example_expression.csv", "locator": "Methods", "evidence": "qRT-PCR relative mRNA expression"}
+    },
+    {
+      "op": "replace_color",
+      "old_color": "#0072B2",
+      "new_color": "#3C5488",
+      "reason": "Switch Vehicle series from Okabe-Ito blue to Nature NPG navy without altering bar heights.",
+      "source_ref": {"file": "references/palettes.json", "locator": "nature_npg[0]", "evidence": "#3C5488"}
+    },
+    {
+      "op": "verify_legend_against_table",
+      "data_file": "example_expression.csv",
+      "category_column": "Treatment",
+      "reason": "Confirm edited SVG legend retains exact 1:1 parity with Treatment column.",
+      "source_ref": {"file": "example_expression.csv", "locator": "Treatment col", "evidence": "Vehicle, Trametinib 10nM"}
+    }
+  ]
+}

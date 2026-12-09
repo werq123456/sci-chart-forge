@@ -1,0 +1,25 @@
+Gene,Treatment,Replicate,RelExpr
+CCND1,Vehicle,1,1.02
+CCND1,Vehicle,2,0.96
+CCND1,Vehicle,3,1.05
+CCND1,Vehicle,4,0.98
+CCND1,Trametinib 10nM,1,0.34
+CCND1,Trametinib 10nM,2,0.39
+CCND1,Trametinib 10nM,3,0.31
+CCND1,Trametinib 10nM,4,0.36
+DUSP6,Vehicle,1,1.00
+DUSP6,Vehicle,2,1.08
+DUSP6,Vehicle,3,0.95
+DUSP6,Vehicle,4,0.97
+DUSP6,Trametinib 10nM,1,0.22
+DUSP6,Trametinib 10nM,2,0.26
+DUSP6,Trametinib 10nM,3,0.19
+DUSP6,Trametinib 10nM,4,NA
+MYC,Vehicle,1,1.01
+MYC,Vehicle,2,0.94
+MYC,Vehicle,3,1.06
+MYC,Vehicle,4,0.99
+MYC,Trametinib 10nM,1,0.52
+MYC,Trametinib 10nM,2,0.48
+MYC,Trametinib 10nM,3,0.55
+MYC,Trametinib 10nM,4,0.50

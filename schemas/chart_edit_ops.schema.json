@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sci-chart-forge.local/schemas/chart_edit_ops.schema.json",
+  "title": "Source-Preserving SVG Chart Edit Operations Specification",
+  "type": "object",
+  "required": ["edit_version", "source_svg", "operations"],
+  "properties": {
+    "edit_version": { "type": "string", "const": "1.0" },
+    "source_svg": { "type": "string", "minLength": 1 },
+    "case_id": { "type": "string" },
+    "operations": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["op", "reason", "source_ref"],
+        "properties": {
+          "op": {
+            "type": "string",
+            "enum": [
+              "replace_text",
+              "replace_color",
+              "apply_journal_style",
+              "set_transparent_background",
+              "update_attr",
+              "move_element",
+              "add_annotation_text",
+              "remove_element",
+              "verify_legend_against_table"
+            ]
+          },
+          "target_id": { "type": "string" },
+          "match_text": { "type": "string" },
+          "new_text": { "type": "string" },
+          "exact": { "type": "boolean", "default": false },
+          "old_color": { "type": "string" },
+          "new_color": { "type": "string" },
+          "journal_preset": { "type": "string" },
+          "transparent": { "type": "boolean" },
+          "attrs": { "type": "object" },
+          "dx": { "type": "number" },
+          "dy": { "type": "number" },
+          "x": { "type": "number" },
+          "y": { "type": "number" },
+          "font_size": { "type": "number" },
+          "data_file": { "type": "string" },
+          "category_column": { "type": "string" },
+          "reason": { "type": "string", "minLength": 1 },
+          "source_ref": {
+            "type": "object",
+            "required": ["file", "locator", "evidence"],
+            "properties": {
+              "file": { "type": "string" },
+              "locator": { "type": "string" },
+              "evidence": { "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

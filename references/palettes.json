@@ -1,0 +1,49 @@
+{
+  "schema_version": "1.0.0",
+  "description": "Colorblind-safe qualitative, sequential, and diverging palettes for publication scientific charts.",
+  "qualitative": {
+    "okabe_ito": {
+      "description": "Okabe & Ito (2008) colorblind-safe default qualitative palette.",
+      "colors": ["#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9", "#333333", "#F0E442"],
+      "markers": ["o", "s", "^", "D", "v", "P", "X", "*"],
+      "hatches": ["", "//", "..", "\\\\", "xx", "++", "--", "oo"]
+    },
+    "nature_npg": {
+      "description": "Nature Publishing Group high-contrast editorial palette.",
+      "colors": ["#3C5488", "#E64B35", "#00A087", "#4DBBD5", "#F39B7F", "#8491B4", "#91D1C2", "#7E6148"],
+      "markers": ["o", "s", "^", "D", "v", "<", ">", "P"],
+      "hatches": ["", "//", "..", "\\\\", "xx", "++", "--", "oo"]
+    },
+    "science_aaas": {
+      "description": "Science / AAAS classic journal palette.",
+      "colors": ["#3B4992", "#EE0000", "#008B45", "#631879", "#008280", "#BB0021", "#5F559B", "#A20056"],
+      "markers": ["o", "s", "^", "D", "v", "P", "X", "*"],
+      "hatches": ["", "//", "..", "\\\\", "xx", "++", "--", "oo"]
+    },
+    "lancet": {
+      "description": "Clinical / biomedical high-legibility palette.",
+      "colors": ["#00468B", "#ED0000", "#42B540", "#0099B4", "#925E9F", "#FDAF91", "#AD002A", "#ADB6B6"],
+      "markers": ["o", "s", "^", "D", "v", "P", "X", "*"],
+      "hatches": ["", "//", "..", "\\\\", "xx", "++", "--", "oo"]
+    },
+    "grayscale_print": {
+      "description": "Monochrome print-safe palette differentiated by luminance and hatch/marker.",
+      "colors": ["#111827", "#4B5563", "#9CA3AF", "#D1D5DB", "#374151", "#6B7280"],
+      "markers": ["o", "s", "^", "D", "v", "X"],
+      "hatches": ["", "//", "..", "\\\\", "xx", "++"]
+    }
+  },
+  "colormaps": {
+    "sequential": ["viridis", "cividis", "YlGnBu", "magma"],
+    "diverging": ["RdBu_r", "PuOr_r", "coolwarm", "BrBG"]
+  },
+  "semantic": {
+    "upregulated": "#D55E00",
+    "downregulated": "#0072B2",
+    "not_significant": "#94A3B8",
+    "threshold_line": "#475569",
+    "error_bar": "#1E293B",
+    "sig_bracket": "#0F172A",
+    "point_edge": "#0F172A"
+  }
+}

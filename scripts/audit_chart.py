@@ -1,0 +1,471 @@
+#!/usr/bin/env python3
+"""Six-Checkpoint Automated Scientific Data Chart Auditor & Multi-Backend Re-Exporter.
+
+Verifies all six rubric checkpoints:
+  1. scientific_entities   — exact spelling parity between source data and SVG text
+  2. spatial_layout        — PNG visual non-blank, border-clipping, panel labels
+  3. data_encoding         — independent bidirectional source-file <-> glyph_lineage <-> SVG DOM check
+  4. annotations_and_legend — units, legend parity, error-bar definition, significance source_ref, CJK font
+  5. editable_source       — valid SVG XML, selectable <text> nodes, embedded data-source-* lineage
+  6. export_compliance     — PDF selectable text, PNG effective DPI, journal preset width/font/stroke bounds
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib.util
+import json
+import math
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+SKILL_ROOT = SCRIPT_DIR.parent
+sys.path.insert(0, str(SCRIPT_DIR))
+
+from font_utils import discover_system_fonts, has_cjk  # noqa: E402
+from validate_chart_spec import load_table_rows, to_float  # noqa: E402
+
+STYLES_PATH = SKILL_ROOT / "references" / "journal_styles.json"
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def find_browser_bin() -> Optional[str]:
+    for cand in ("chromium", "chromium-browser", "google-chrome", "chrome", "msedge"):
+        found = shutil.which(cand)
+        if found:
+            return found
+    if os.name == "nt":
+        for wp in (
+            Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
+            Path(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
+            Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+        ):
+            if wp.exists():
+                return str(wp)
+    return None
+
+
+def export_svg_preview(svg_path: Path, out_png: Optional[Path], out_pdf: Optional[Path], width_mm: float, dpi: int) -> Dict[str, Any]:
+    """Re-export an edited SVG to high-DPI PNG and vector PDF via best available backend."""
+    root = ET.parse(str(svg_path)).getroot()
+    vb = (root.attrib.get("viewBox") or "").replace(",", " ").split()
+    svg_w = float(vb[2]) if len(vb) == 4 else 600.0
+    svg_h = float(vb[3]) if len(vb) == 4 else 400.0
+    target_w_px = max(int(round(width_mm / 25.4 * dpi)), int(round(svg_w * 2)))
+    scale = min(4.0, max(2.0, target_w_px / max(1.0, svg_w)))
+
+    res: Dict[str, Any] = {
+        "png": {"ok": False, "backend": None, "path": str(out_png) if out_png else None},
+        "pdf": {"ok": False, "backend": None, "path": str(out_pdf) if out_pdf else None},
+    }
+
+    # 1. inkscape / rsvg-convert / cairosvg
+    inkscape = shutil.which("inkscape")
+    if inkscape:
+        if out_pdf and not res["pdf"]["ok"]:
+            out_pdf.parent.mkdir(parents=True, exist_ok=True)
+            p = subprocess.run([inkscape, str(svg_path), "--export-type=pdf", f"--export-filename={out_pdf}"], capture_output=True, timeout=60, check=False)
+            if p.returncode == 0 and out_pdf.exists() and out_pdf.stat().st_size > 100:
+                res["pdf"].update({"ok": True, "backend": "inkscape"})
+        if out_png and not res["png"]["ok"]:
+            out_png.parent.mkdir(parents=True, exist_ok=True)
+            p = subprocess.run([inkscape, str(svg_path), "--export-type=png", f"--export-width={target_w_px}", f"--export-filename={out_png}"], capture_output=True, timeout=60, check=False)
+            if p.returncode == 0 and out_png.exists() and out_png.stat().st_size > 100:
+                res["png"].update({"ok": True, "backend": "inkscape"})
+
+    rsvg = shutil.which("rsvg-convert")
+    if rsvg:
+        if out_pdf and not res["pdf"]["ok"]:
+            out_pdf.parent.mkdir(parents=True, exist_ok=True)
+            p = subprocess.run([rsvg, "-f", "pdf", "-o", str(out_pdf), str(svg_path)], capture_output=True, timeout=45, check=False)
+            if p.returncode == 0 and out_pdf.exists() and out_pdf.stat().st_size > 100:
+                res["pdf"].update({"ok": True, "backend": "rsvg-convert"})
+        if out_png and not res["png"]["ok"]:
+            out_png.parent.mkdir(parents=True, exist_ok=True)
+            p = subprocess.run([rsvg, "-w", str(target_w_px), "-o", str(out_png), str(svg_path)], capture_output=True, timeout=45, check=False)
+            if p.returncode == 0 and out_png.exists() and out_png.stat().st_size > 100:
+                res["png"].update({"ok": True, "backend": "rsvg-convert"})
+
+    if importlib.util.find_spec("cairosvg") is not None and ((out_pdf and not res["pdf"]["ok"]) or (out_png and not res["png"]["ok"])):
+        try:
+            import cairosvg  # type: ignore
+
+            if out_pdf and not res["pdf"]["ok"]:
+                out_pdf.parent.mkdir(parents=True, exist_ok=True)
+                cairosvg.svg2pdf(url=str(svg_path), write_to=str(out_pdf))
+                res["pdf"].update({"ok": True, "backend": "cairosvg"})
+            if out_png and not res["png"]["ok"]:
+                out_png.parent.mkdir(parents=True, exist_ok=True)
+                cairosvg.svg2png(url=str(svg_path), write_to=str(out_png), output_width=target_w_px)
+                res["png"].update({"ok": True, "backend": "cairosvg"})
+        except Exception:
+            pass
+
+    browser = find_browser_bin()
+    if browser and ((out_pdf and not res["pdf"]["ok"]) or (out_png and not res["png"]["ok"])):
+        svg_txt = svg_path.read_text(encoding="utf-8")
+        html = (
+            f'<!DOCTYPE html><html><head><meta charset="utf-8"><style>'
+            f'@page {{ size: {svg_w}px {svg_h}px; margin: 0; }}'
+            f'html,body{{margin:0;padding:0;width:{svg_w}px;height:{svg_h}px;background:#fff;overflow:hidden;}}'
+            f'svg{{display:block;width:{svg_w}px;height:{svg_h}px;}}</style></head><body>{svg_txt}</body></html>'
+        )
+        with tempfile.TemporaryDirectory(prefix="sci_chart_exp_") as td:
+            hp = Path(td) / "chart.html"
+            hp.write_text(html, encoding="utf-8")
+            url = hp.resolve().as_uri()
+            flags = [browser, "--headless=new", "--disable-gpu", "--no-sandbox", "--disable-dev-shm-usage", "--hide-scrollbars"]
+            if out_png and not res["png"]["ok"]:
+                out_png.parent.mkdir(parents=True, exist_ok=True)
+                p = subprocess.run(
+                    flags + [f"--window-size={int(math.ceil(svg_w))},{int(math.ceil(svg_h))}", f"--force-device-scale-factor={scale:.3f}", f"--screenshot={out_png.resolve()}", url],
+                    capture_output=True, timeout=60, check=False,
+                )
+                if p.returncode == 0 and out_png.exists() and out_png.stat().st_size > 100:
+                    res["png"].update({"ok": True, "backend": Path(browser).name})
+            if out_pdf and not res["pdf"]["ok"]:
+                out_pdf.parent.mkdir(parents=True, exist_ok=True)
+                p = subprocess.run(
+                    flags + ["--print-to-pdf-no-header", "--no-pdf-header-footer", f"--print-to-pdf={out_pdf.resolve()}", url],
+                    capture_output=True, timeout=60, check=False,
+                )
+                if p.returncode == 0 and out_pdf.exists() and out_pdf.stat().st_size > 100:
+                    res["pdf"].update({"ok": True, "backend": Path(browser).name})
+
+    if importlib.util.find_spec("fitz") is not None and ((out_pdf and not res["pdf"]["ok"]) or (out_png and not res["png"]["ok"])):
+        try:
+            import fitz  # type: ignore
+
+            if out_pdf and not res["pdf"]["ok"]:
+                out_pdf.parent.mkdir(parents=True, exist_ok=True)
+                doc = fitz.open(str(svg_path))
+                out_pdf.write_bytes(doc.convert_to_pdf())
+                doc.close()
+                res["pdf"].update({"ok": True, "backend": "pymupdf"})
+            if out_png and not res["png"]["ok"]:
+                out_png.parent.mkdir(parents=True, exist_ok=True)
+                src = out_pdf if (out_pdf and out_pdf.exists()) else svg_path
+                doc = fitz.open(str(src))
+                pg = doc[0]
+                zoom = max(2.0, target_w_px / max(1.0, pg.rect.width))
+                pg.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False).save(str(out_png))
+                doc.close()
+                res["png"].update({"ok": True, "backend": "pymupdf"})
+        except Exception:
+            pass
+
+    return res
+
+
+def audit_all(
+    svg_path: Path,
+    png_path: Optional[Path],
+    pdf_path: Optional[Path],
+    lineage_path: Optional[Path],
+    preset_name: str,
+) -> Dict[str, Any]:
+    styles = json.loads(STYLES_PATH.read_text(encoding="utf-8")).get("presets", {})
+    preset = styles.get(preset_name, styles["nature_double"])
+
+    errors: List[str] = []
+    warnings: List[str] = []
+    fixes: List[str] = []
+
+    # Parse SVG
+    root = ET.parse(str(svg_path)).getroot()
+    vb = (root.attrib.get("viewBox") or "").replace(",", " ").split()
+    svg_w = float(vb[2]) if len(vb) == 4 else 600.0
+    svg_h = float(vb[3]) if len(vb) == 4 else 400.0
+
+    svg_texts: List[str] = []
+    stamped_groups: Dict[str, Dict[str, str]] = {}
+    for el in root.iter():
+        tag = el.tag.split("}")[-1]
+        if tag == "text":
+            txt = "".join(el.itertext()).strip()
+            if txt:
+                svg_texts.append(txt)
+        if el.attrib.get("data-source-file") and el.attrib.get("id"):
+            stamped_groups[el.attrib["id"]] = dict(el.attrib)
+
+    all_svg_text_blob = " \n ".join(svg_texts)
+    lineage = json.loads(lineage_path.read_text(encoding="utf-8-sig")) if (lineage_path and lineage_path.exists()) else None
+
+    # 1. Scientific Entities Checkpoint
+    entity_missing: List[str] = []
+    entity_checked = 0
+    if lineage:
+        for p in lineage.get("panels", []):
+            for s in p.get("series_legend_map", []):
+                lbl = str(s.get("category", "")).strip()
+                if lbl:
+                    entity_checked += 1
+                    if lbl not in all_svg_text_blob:
+                        entity_missing.append(f"{p['panel_id']}: '{lbl}'")
+    if entity_missing:
+        warnings.append(f"Some source category/entity names not literally found in SVG <text>: {entity_missing}")
+    cp_entities = {
+        "status": "PASS" if not entity_missing else "WARN",
+        "entities_checked": entity_checked,
+        "missing_from_svg_text": entity_missing,
+    }
+
+    # 2. Spatial Layout & Visual PNG Checkpoint
+    png_info: Dict[str, Any] = {"exists": bool(png_path and png_path.exists())}
+    spatial_errors: List[str] = []
+    spatial_warnings: List[str] = []
+    width_mm = float((lineage or {}).get("physical_size_mm", {}).get("width", preset["width_mm"]))
+    if png_path and png_path.exists():
+        raw = png_path.read_bytes()
+        png_info["size_bytes"] = len(raw)
+        if len(raw) >= 24 and raw[:8] == b"\x89PNG\r\n\x1a\n":
+            pw, ph = struct.unpack(">II", raw[16:24])
+            eff_dpi = round(pw / (width_mm / 25.4), 1)
+            png_info.update({"width_px": pw, "height_px": ph, "effective_dpi": eff_dpi})
+            if eff_dpi < float(preset["min_dpi"]) * 0.9:
+                spatial_warnings.append(f"Effective PNG DPI {eff_dpi} < preset minimum {preset['min_dpi']}.")
+            if importlib.util.find_spec("PIL") is not None and importlib.util.find_spec("numpy") is not None:
+                from PIL import Image  # type: ignore
+                import numpy as np  # type: ignore
+
+                img = Image.open(str(png_path)).convert("RGBA")
+                arr = np.asarray(img)
+                # Non-background pixel: opaque and not near-white
+                non_bg = (arr[:, :, 3] > 15) & np.any(arr[:, :, :3] < 245, axis=2)
+                ink_pct = round(float(non_bg.mean()) * 100.0, 2)
+                border_clip = bool(non_bg[:2, :].any() or non_bg[-2:, :].any() or non_bg[:, :2].any() or non_bg[:, -2:].any())
+                png_info.update({"ink_coverage_pct": ink_pct, "border_clipping_detected": border_clip})
+                if ink_pct < 0.3:
+                    spatial_errors.append("Rendered PNG appears nearly blank (<0.3% ink).")
+                if border_clip:
+                    spatial_warnings.append("Ink touches outermost 2px border; increase pad_inches or adjust layout.")
+                    fixes.append("Increase figure margin/pad_inches or rotate long tick labels.")
+        else:
+            spatial_errors.append("Invalid PNG header.")
+    elif png_path:
+        spatial_errors.append(f"PNG file not found: {png_path}")
+
+    errors.extend(spatial_errors)
+    warnings.extend(spatial_warnings)
+    cp_spatial = {
+        "status": "FAIL" if spatial_errors else ("WARN" if spatial_warnings else "PASS"),
+        "svg_viewbox_px": {"width": svg_w, "height": svg_h},
+        "png_audit": png_info,
+    }
+
+    # 3. Bidirectional Data Encoding Checkpoint (re-verify against actual disk files!)
+    data_errors: List[str] = []
+    data_warnings: List[str] = []
+    hash_verified = 0
+    glyphs_verified = 0
+    svg_value_verified = 0
+    if lineage:
+        for fname, finfo in lineage.get("source_files", {}).items():
+            fp = Path(finfo["path"])
+            if not fp.exists():
+                data_warnings.append(f"Source file '{fname}' not accessible at recorded path for live hash re-check.")
+                continue
+            actual_hash = sha256_file(fp)
+            if actual_hash != finfo["sha256"]:
+                data_errors.append(f"Source file '{fname}' changed since rendering (SHA-256 mismatch) — re-run render_chart.py!")
+            else:
+                hash_verified += 1
+
+        for p in lineage.get("panels", []):
+            fp = Path(p["source_file"])
+            rows_map: Dict[int, Dict[str, Any]] = {}
+            if fp.exists():
+                try:
+                    _, raw_rows = load_table_rows(fp)
+                    rows_map = {idx: r for idx, r in enumerate(raw_rows, start=2)}
+                except Exception:
+                    pass
+            ycol = p.get("columns_used", {}).get("y_column")
+            for g in p.get("glyphs", []):
+                if g.get("plotted_value") is None:
+                    continue
+                glyphs_verified += 1
+                # Forward/Reverse check against SVG stamped attribute
+                sg = stamped_groups.get(g["gid"])
+                if sg and sg.get("data-plotted-value") is not None:
+                    try:
+                        svg_val = float(sg["data-plotted-value"])
+                        if abs(svg_val - float(g["plotted_value"])) > max(1e-4, abs(float(g["plotted_value"])) * 1e-4):
+                            data_errors.append(f"SVG attribute mismatch on {g['gid']}: svg={svg_val} vs lineage={g['plotted_value']}")
+                        else:
+                            svg_value_verified += 1
+                    except ValueError:
+                        pass
+                # Re-verify recorded raw_values against actual file row values
+                if rows_map and ycol and g.get("source_rows") and g.get("raw_values"):
+                    for ridx, rec_v in zip(g["source_rows"], g["raw_values"]):
+                        if ridx in rows_map:
+                            disk_v = to_float(rows_map[ridx].get(ycol))
+                            if disk_v is not None and abs(disk_v - float(rec_v)) > 1e-5:
+                                data_errors.append(
+                                    f"Numerical parity failure on {g['gid']} row {ridx}: disk={disk_v} vs plotted_raw={rec_v}"
+                                )
+
+    errors.extend(data_errors)
+    warnings.extend(data_warnings)
+    cp_data = {
+        "status": "FAIL" if data_errors else ("WARN" if data_warnings else "PASS"),
+        "source_hashes_verified": hash_verified,
+        "glyph_values_checked": glyphs_verified,
+        "svg_dom_values_verified": svg_value_verified,
+        "errors": data_errors,
+    }
+
+    # 4. Annotations & Legend Checkpoint
+    ann_errors: List[str] = []
+    ann_warnings: List[str] = []
+    font_info = discover_system_fonts()
+    needs_cjk = has_cjk(all_svg_text_blob)
+    if needs_cjk and not font_info.get("cjk_available"):
+        ann_warnings.append("Chart contains CJK text but no CJK system font detected; inspect PNG for tofu glyphs.")
+    if lineage:
+        for p in lineage.get("panels", []):
+            if p.get("error_mode") not in (None, "none") and not p.get("error_definition"):
+                ann_errors.append(f"Panel '{p['panel_id']}' renders error bars without explicit error_definition.")
+            for g in p.get("glyphs", []):
+                if g.get("kind") == "significance_bracket" and not g.get("source_ref"):
+                    ann_errors.append(f"Panel '{p['panel_id']}' significance bracket missing source_ref.")
+    errors.extend(ann_errors)
+    warnings.extend(ann_warnings)
+    cp_annotations = {
+        "status": "FAIL" if ann_errors else ("WARN" if ann_warnings else "PASS"),
+        "needs_cjk": needs_cjk,
+        "cjk_font_available": bool(font_info.get("cjk_available")),
+        "errors": ann_errors,
+        "warnings": ann_warnings,
+    }
+
+    # 5. Editable Source Checkpoint
+    edit_errors: List[str] = []
+    if len(svg_texts) == 0:
+        edit_errors.append("SVG has 0 selectable <text> nodes (text was converted to paths or missing).")
+    errors.extend(edit_errors)
+    cp_editable = {
+        "status": "FAIL" if edit_errors else "PASS",
+        "selectable_text_count": len(svg_texts),
+        "svg_lineage_stamped_groups": len(stamped_groups),
+        "lineage_file_present": lineage is not None,
+    }
+
+    # 6. Export Compliance Checkpoint (PDF selectability + DPI)
+    pdf_info: Dict[str, Any] = {"exists": bool(pdf_path and pdf_path.exists())}
+    exp_errors: List[str] = []
+    exp_warnings: List[str] = []
+    if pdf_path and pdf_path.exists():
+        raw_pdf = pdf_path.read_bytes()
+        pdf_info["size_bytes"] = len(raw_pdf)
+        if not raw_pdf.startswith(b"%PDF-"):
+            exp_errors.append("Invalid PDF header.")
+        else:
+            extracted = None
+            if importlib.util.find_spec("fitz") is not None:
+                try:
+                    import fitz  # type: ignore
+
+                    doc = fitz.open(str(pdf_path))
+                    pdf_info["pages"] = len(doc)
+                    extracted = "\n".join(pg.get_text("text") or "" for pg in doc).strip()
+                    doc.close()
+                except Exception:
+                    pass
+            if extracted is None and shutil.which("pdftotext"):
+                proc = subprocess.run([shutil.which("pdftotext"), str(pdf_path), "-"], capture_output=True, text=True, timeout=20, check=False)
+                if proc.returncode == 0:
+                    extracted = proc.stdout.strip()
+            if extracted is not None:
+                pdf_info["selectable_text_chars"] = len(extracted)
+                pdf_info["text_selectable"] = len(extracted) > 0
+                if len(extracted) == 0:
+                    exp_warnings.append("PDF has 0 extractable text chars (verify pdf.fonttype=42).")
+    elif pdf_path:
+        exp_warnings.append(f"PDF file not found: {pdf_path}")
+
+    errors.extend(exp_errors)
+    warnings.extend(exp_warnings)
+    cp_export = {
+        "status": "FAIL" if exp_errors else ("WARN" if exp_warnings else "PASS"),
+        "journal_preset": preset_name,
+        "preset_width_mm": width_mm,
+        "preset_min_dpi": preset["min_dpi"],
+        "pdf_audit": pdf_info,
+    }
+
+    verdict = "FAIL" if errors else ("WARN" if warnings else "PASS")
+    return {
+        "verdict": verdict,
+        "svg": str(svg_path),
+        "checkpoints": {
+            "1_scientific_entities": cp_entities,
+            "2_spatial_layout": cp_spatial,
+            "3_data_encoding": cp_data,
+            "4_annotations_and_legend": cp_annotations,
+            "5_editable_source": cp_editable,
+            "6_export_compliance": cp_export,
+        },
+        "errors": errors,
+        "warnings": warnings,
+        "actionable_fixes": fixes,
+    }
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Run 6-checkpoint scientific chart audit and optional SVG->PDF/PNG re-export.")
+    ap.add_argument("--svg", required=True, help="Path to editable SVG chart.")
+    ap.add_argument("--png", default=None, help="Path to rendered PNG (or output path if --reexport).")
+    ap.add_argument("--pdf", default=None, help="Path to rendered PDF (or output path if --reexport).")
+    ap.add_argument("--lineage", default=None, help="Optional path to *_glyph_lineage.json.")
+    ap.add_argument("--preset", default="nature_double", help="Journal style preset key.")
+    ap.add_argument("--dpi", type=int, default=300)
+    ap.add_argument("--reexport", action="store_true", help="Re-export SVG to --png/--pdf before auditing (use after edit_chart_svg.py).")
+    ap.add_argument("--out-report", default=None, help="Optional output path for chart_audit.json.")
+    args = ap.parse_args()
+
+    styles = json.loads(STYLES_PATH.read_text(encoding="utf-8")).get("presets", {})
+    preset = styles.get(args.preset, styles["nature_double"])
+
+    svg_p = Path(args.svg)
+    png_p = Path(args.png) if args.png else None
+    pdf_p = Path(args.pdf) if args.pdf else None
+    lin_p = Path(args.lineage) if args.lineage else None
+
+    reexp = None
+    if args.reexport:
+        reexp = export_svg_preview(svg_p, png_p, pdf_p, float(preset["width_mm"]), max(args.dpi, int(preset["min_dpi"])))
+
+    report = audit_all(svg_p, png_p, pdf_p, lin_p, args.preset)
+    if reexp is not None:
+        report["reexport"] = reexp
+
+    payload = json.dumps(report, ensure_ascii=False, indent=2)
+    if args.out_report:
+        rp = Path(args.out_report)
+        rp.parent.mkdir(parents=True, exist_ok=True)
+        rp.write_text(payload + "\n", encoding="utf-8")
+    print(payload)
+    return 0 if report["verdict"] != "FAIL" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,151 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sci-chart-forge.local/schemas/chart_spec.schema.json",
+  "title": "Source-Bound Scientific Data Chart Specification",
+  "type": "object",
+  "required": ["spec_version", "case_id", "title", "panels"],
+  "properties": {
+    "spec_version": { "type": "string", "const": "1.0" },
+    "case_id": { "type": "string", "minLength": 1 },
+    "title": { "type": "string", "minLength": 1 },
+    "subtitle": { "type": "string" },
+    "journal_preset": { "type": "string", "default": "nature_double" },
+    "palette": { "type": "string" },
+    "width_mm": { "type": "number", "minimum": 40, "maximum": 400 },
+    "height_mm": { "type": "number", "minimum": 35, "maximum": 350 },
+    "dpi": { "type": "integer", "minimum": 150, "maximum": 1200, "default": 300 },
+    "transparent": { "type": "boolean", "default": false },
+    "export_formats": {
+      "type": "array",
+      "items": { "type": "string", "enum": ["svg", "pdf", "png", "tiff", "eps", "pptx"] },
+      "default": ["svg", "pdf", "png"]
+    },
+    "layout": {
+      "type": "object",
+      "properties": {
+        "rows": { "type": "integer", "minimum": 1, "default": 1 },
+        "cols": { "type": "integer", "minimum": 1, "default": 1 },
+        "width_ratios": { "type": "array", "items": { "type": "number" } },
+        "height_ratios": { "type": "array", "items": { "type": "number" } }
+      }
+    },
+    "output_stem": { "type": "string", "default": "scientific_chart" },
+    "caption_note": { "type": "string" },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["source_id", "path"],
+        "properties": {
+          "source_id": { "type": "string" },
+          "path": { "type": "string" },
+          "sheet": { "type": "string" },
+          "notes": { "type": "string" }
+        }
+      }
+    },
+    "panels": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["panel_id", "chart_type", "data_file"],
+        "properties": {
+          "panel_id": { "type": "string" },
+          "panel_label": { "type": "string" },
+          "title": { "type": "string" },
+          "chart_type": {
+            "type": "string",
+            "enum": ["bar", "grouped_bar", "stacked_bar", "line", "scatter", "box", "violin", "heatmap", "volcano", "dotplot"]
+          },
+          "data_file": { "type": "string" },
+          "sheet": { "type": "string" },
+          "filter": {
+            "type": "object",
+            "description": "Optional exact equality filters {column: value_or_list} applied transparently to source rows."
+          },
+          "x_column": { "type": "string" },
+          "y_column": { "type": "string" },
+          "category_column": { "type": "string" },
+          "error_column": { "type": "string" },
+          "error_mode": {
+            "type": "string",
+            "enum": ["none", "column", "sd", "sem", "ci95"],
+            "default": "none"
+          },
+          "error_definition": { "type": "string" },
+          "aggregate": {
+            "type": "string",
+            "enum": ["none", "mean", "median", "sum"],
+            "default": "mean"
+          },
+          "show_points": { "type": "boolean", "default": false },
+          "show_n": { "type": "boolean", "default": true },
+          "x_label": { "type": "string" },
+          "x_unit": { "type": "string" },
+          "y_label": { "type": "string" },
+          "y_unit": { "type": "string" },
+          "x_scale": { "type": "string", "enum": ["linear", "log"], "default": "linear" },
+          "y_scale": { "type": "string", "enum": ["linear", "log"], "default": "linear" },
+          "x_lim": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+          "y_lim": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+          "legend_title": { "type": "string" },
+          "legend_loc": { "type": "string", "default": "best" },
+          "category_order": { "type": "array", "items": { "type": "string" } },
+          "x_order": { "type": "array", "items": { "type": "string" } },
+          "category_colors": { "type": "object" },
+          "row_label_column": { "type": "string" },
+          "value_columns": { "type": "array", "items": { "type": "string" } },
+          "colormap": { "type": "string" },
+          "colorbar_label": { "type": "string" },
+          "colorbar_unit": { "type": "string" },
+          "annotate_cells": { "type": "boolean", "default": true },
+          "center_zero": { "type": "boolean", "default": false },
+          "label_column": { "type": "string" },
+          "size_column": { "type": "string" },
+          "color_column": { "type": "string" },
+          "fc_threshold": { "type": "number", "default": 1.0 },
+          "p_threshold": { "type": "number", "default": 0.05 },
+          "p_is_neg_log10": { "type": "boolean", "default": false },
+          "top_labels": { "type": "integer", "default": 8 },
+          "significance": {
+            "type": "array",
+            "description": "Source-grounded significance brackets ONLY (never invented).",
+            "items": {
+              "type": "object",
+              "required": ["group_a", "group_b", "label", "source_ref"],
+              "properties": {
+                "group_a": { "type": "string" },
+                "group_b": { "type": "string" },
+                "x_group": { "type": "string" },
+                "label": { "type": "string" },
+                "p_value": { "type": ["number", "string"] },
+                "source_ref": {
+                  "type": "object",
+                  "required": ["file", "locator", "evidence"],
+                  "properties": {
+                    "file": { "type": "string" },
+                    "locator": { "type": "string" },
+                    "evidence": { "type": "string" }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "uncertainties": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["item", "reason"],
+        "properties": {
+          "item": { "type": "string" },
+          "reason": { "type": "string" },
+          "severity": { "type": "string", "enum": ["info", "warning", "blocking"], "default": "warning" }
+        }
+      }
+    }
+  }
+}
