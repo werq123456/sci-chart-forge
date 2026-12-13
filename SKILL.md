@@ -46,15 +46,21 @@ python3 "$SKILL_DIR/scripts/inspect_data.py" \
 Inspect `/app/work/data_intake_summary.md` and `/app/work/data_intake.json`:
 - Record exact `case_id` and every field in `output_contract` from `/input/case.json`.
 - Check every flagged data anomaly (missing values, non-numeric entries, >1000× scale spans, case/whitespace variants in entity names). Never silently drop rows without logging in `uncertainties`.
-- If a primary PDF is provided (e.g., biological `figure03` source paper), read the extracted text carefully (use `pdftoppm` + `tesseract` if scanned/image-only) to extract exact units, error-bar definitions, `n`, and reported significance annotations.
+- If a primary PDF is provided (e.g., biological `figure03` source paper), read the extracted text carefully and render ONLY the target figure page to PNG for direct visual verification of units, error-bar definitions, `n`, and reported annotations:
+  ```bash
+  python3 "$SKILL_DIR/scripts/inspect_data.py" \
+    --render-pdf /input/paper.pdf --page 5 --dpi 220 \
+    --out-png /app/work/pdf_page5.png
+  ```
 
 ### Step 2 — Choose Execution Mode (Combine When Needed)
 
 | Case Input Pattern | Mode | Primary Scripts |
 |---|---|---|
-| CSV/TSV/XLSX/JSON source data (or paper tables) requiring a new or redrawn single/multi-panel publication figure | **Mode A: Source-Bound Chart Generation** | `validate_chart_spec.py` → `render_chart.py` → `audit_chart.py` |
+| CSV/TSV/XLSX/JSON source data (or paper tables) matching the 10 standard chart types (`bar`, `grouped_bar`, `stacked_bar`, `line`, `scatter`, `box`, `violin`, `heatmap`, `volcano`, `dotplot`) | **Mode A: Source-Bound Chart Generation** | `validate_chart_spec.py` → `render_chart.py` → `audit_chart.py` |
 | Existing `chart_spec.json` or data figure needing target journal style transfer (e.g., Nature → Cell/IEEE/Grant-CN) or data update redraw | **Mode B: Reproducible Style Transfer / Data-Update Redraw** | `render_chart.py --preset <target>` → `audit_chart.py` |
 | Existing editable `.svg` chart requiring in-place text/entity/unit/color/font/transparency edits while preserving original data geometry | **Mode C: Source-Preserving SVG Chart Edit** | `edit_chart_svg.py` → `audit_chart.py --reexport` |
+| Specialized/custom chart outside the 10 built-in presets (e.g., dual-y/broken axes, Kaplan-Meier survival, clustermap, stacked horizontal bar, inset zoom, or hybrid biological figure03 data panels) | **Mode D: Custom Editable Matplotlib Script + Audit** | Dedicated Python script (`svg.fonttype='none'`, `pdf.fonttype=42`) → `audit_chart.py` |
 
 ---
 
@@ -121,6 +127,15 @@ When given an existing `.svg` chart to revise without redrawing data primitives 
 
 ---
 
+### Mode D — Custom Editable Matplotlib Script (Specialized Plots Outside the 10 Presets)
+
+When a case requires dual-y or broken axes, survival curves, clustermaps, complex faceted grids, zoomed insets, or mixed schematic+chart layouts that exceed `chart_spec.json`:
+1. Write a clean reproducible Python script in `/app/work/plot_custom.py` that reads the actual source file directly, uses `matplotlib.rcParams["svg.fonttype"] = "none"` and `matplotlib.rcParams["pdf.fonttype"] = 42` (plus journal dimensions/fonts from `$SKILL_DIR/references/journal_styles.json` and colorblind-safe colors from `$SKILL_DIR/references/palettes.json`), sets `gid` / `data-source-*` attributes where practical, and saves `/app/output/<stem>.svg`, `<stem>.pdf`, and `<stem>.png` (≥300 DPI).
+2. Save a concise provenance JSON recording source file SHA-256, exact sheet/columns/rows used, error-bar definitions, and any excluded missing rows.
+3. Run `audit_chart.py` on the generated SVG/PDF/PNG to verify selectable text, non-blank visual coverage, zero border clipping, and effective DPI.
+
+---
+
 ### Step 3 — Run the Six-Checkpoint Automated Chart Audit
 
 For Mode A / Mode B deliverables:
@@ -142,7 +157,7 @@ Verify all 6 checkpoints in `/app/output/chart_audit.json`:
 - `5_editable_source`: `selectable_text_count > 0`, `svg_lineage_stamped_groups > 0`.
 - `6_export_compliance`: PDF header valid and `text_selectable == true`.
 
-If any warning/error appears (e.g., border clipping or cramped tick labels), adjust `width_mm`/`height_mm`/`layout`/`legend_loc` in `chart_spec.json` and re-run (max 2–3 passes). Visually inspect the PNG if a vision tool is available.
+If any `FAIL` or genuine visual issue appears (border clipping, overlapping ticks, missing selectable text, or numerical parity mismatch), adjust `width_mm`/`height_mm`/`layout`/`legend_loc` and re-run (max 2–3 passes). Treat `WARN` checks as advisory—never delete accurate scientific labels or entities solely to silence a warning. Visually inspect the rendered PNG before final delivery.
 
 ---
 

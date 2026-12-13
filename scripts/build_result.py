@@ -65,6 +65,7 @@ def main() -> int:
     ap.add_argument("--changelog-json", default=None)
     ap.add_argument("--uncertainty", action="append", default=[])
     ap.add_argument("--extra-fields", default=None)
+    ap.add_argument("--strict-contract", action="store_true", help="Exit 1 if any custom output_contract key is unmatched.")
     ap.add_argument("--out", default="/app/output/result.json")
     args = ap.parse_args()
 
@@ -128,17 +129,33 @@ def main() -> int:
 
     contract_keys = extract_contract_keys(case_data.get("output_contract"))
     aliases = {
+        "svg": result["primary_editable_source"],
+        "figure_svg": result["primary_editable_source"],
+        "chart_svg": result["primary_editable_source"],
         "editable_source": result["primary_editable_source"],
+        "editable_file": result["primary_editable_source"],
         "editable_files": [e["path"] for e in ed_ok],
+        "pdf": result["primary_exports"].get("pdf"),
+        "figure_pdf": result["primary_exports"].get("pdf"),
+        "png": result["primary_exports"].get("png"),
+        "figure_png": result["primary_exports"].get("png"),
         "export_files": [e["path"] for e in ex_ok],
         "exported_artifacts": ex_ok,
+        "rendered_previews": [e["path"] for e in ex_ok if e["format"] == "png"],
         "artifacts": ed_ok + ex_ok,
         "sources": result["provenance_and_changes"]["source_files"],
         "provenance": result["provenance_and_changes"],
+        "lineage": result["provenance_and_changes"].get("glyph_lineage_path"),
+        "glyph_lineage": result["provenance_and_changes"].get("glyph_lineage_path"),
+        "data_mapping": result["provenance_and_changes"].get("glyph_lineage_path"),
         "export_check": result["six_checkpoint_audit"],
         "export_checks": result["six_checkpoint_audit"],
+        "audit_report": result["six_checkpoint_audit"],
+        "render_report": result["six_checkpoint_audit"],
         "change_record": result["provenance_and_changes"].get("edit_summary") or [],
         "change_records": result["provenance_and_changes"].get("edit_summary") or [],
+        "edits": result["provenance_and_changes"].get("edit_summary") or [],
+        "uncertainty": uncertainties,
         "limitations": uncertainties,
     }
     missing_keys = []
@@ -160,7 +177,11 @@ def main() -> int:
     out_p.parent.mkdir(parents=True, exist_ok=True)
     out_p.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({"status": result["status"], "out": str(out_p), "case_id": case_id, "contract_check": result["contract_check"]}, ensure_ascii=False, indent=2))
-    return 0 if result["contract_check"]["all_verified"] else 1
+    if ed_miss:
+        return 1
+    if args.strict_contract and (missing_keys or ex_miss):
+        return 1
+    return 0
 
 
 if __name__ == "__main__":

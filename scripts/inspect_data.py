@@ -454,13 +454,55 @@ def write_summary_md(report: Dict[str, Any], out_md: Path) -> None:
     out_md.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def render_pdf_region(pdf_path: Path, page_num: int, out_png: Path, dpi: int, crop_rect: Optional[List[float]] = None) -> Dict[str, Any]:
+    """Render one specific PDF page (or cropped rect in points) to PNG for visual inspection."""
+    import fitz  # type: ignore
+
+    with fitz.open(str(pdf_path)) as doc:
+        if not 1 <= page_num <= len(doc):
+            raise ValueError(f"Page {page_num} out of range 1..{len(doc)}")
+        page = doc[page_num - 1]
+        clip = None
+        if crop_rect:
+            r = fitz.Rect(crop_rect) & page.rect
+            if r.is_empty:
+                raise ValueError(f"Empty crop rect {crop_rect} on page {page_num}")
+            clip = r
+        pix = page.get_pixmap(dpi=dpi, clip=clip, alpha=False)
+        out_png.parent.mkdir(parents=True, exist_ok=True)
+        pix.save(str(out_png))
+        return {
+            "status": "ok",
+            "pdf": str(pdf_path),
+            "pdf_sha256": sha256_file(pdf_path),
+            "page": page_num,
+            "page_size_pt": [round(page.rect.width, 2), round(page.rect.height, 2)],
+            "crop_rect_pt": [round(clip.x0, 2), round(clip.y0, 2), round(clip.x1, 2), round(clip.y1, 2)] if clip else None,
+            "dpi": dpi,
+            "out_png": str(out_png),
+            "pixel_size": [pix.width, pix.height],
+        }
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Inspect scientific chart case data, PDFs, SVGs, and environment.")
     ap.add_argument("--input-dir", default="/input")
     ap.add_argument("--resources-yaml", default=None)
     ap.add_argument("--out-json", default="/app/work/data_intake.json")
     ap.add_argument("--out-md", default="/app/work/data_intake_summary.md")
+    ap.add_argument("--render-pdf", default=None, help="Optional: render one PDF page/crop instead of full dir intake.")
+    ap.add_argument("--page", type=int, default=1, help="1-based page number for --render-pdf.")
+    ap.add_argument("--crop-rect", type=float, nargs=4, default=None, metavar=("X0", "Y0", "X1", "Y1"))
+    ap.add_argument("--dpi", type=int, default=220)
+    ap.add_argument("--out-png", default=None, help="Output PNG path for --render-pdf.")
     args = ap.parse_args()
+
+    if args.render_pdf:
+        if not args.out_png:
+            ap.error("--render-pdf requires --out-png")
+        receipt = render_pdf_region(Path(args.render_pdf), args.page, Path(args.out_png), args.dpi, args.crop_rect)
+        print(json.dumps(receipt, ensure_ascii=False, indent=2))
+        return 0
 
     res = inspect_case(Path(args.input_dir), Path(args.resources_yaml) if args.resources_yaml else None)
     oj = Path(args.out_json)

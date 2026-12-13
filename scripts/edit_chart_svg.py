@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import re
 import sys
@@ -27,6 +28,15 @@ SVG_NS = "http://www.w3.org/2000/svg"
 XLINK_NS = "http://www.w3.org/1999/xlink"
 ET.register_namespace("", SVG_NS)
 ET.register_namespace("xlink", XLINK_NS)
+ET.register_namespace("inkscape", "http://www.inkscape.org/namespaces/inkscape")
+ET.register_namespace("sodipodi", "http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd")
+ET.register_namespace("dc", "http://purl.org/dc/elements/1.1/")
+ET.register_namespace("cc", "http://creativecommons.org/ns#")
+ET.register_namespace("rdf", "http://www.w3.org/1999/02/22-rdf-syntax-ns#")
+
+
+def sha256_file(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 STYLES_PATH = SKILL_ROOT / "references" / "journal_styles.json"
 
@@ -318,7 +328,9 @@ def apply_chart_edits(svg_path: Path, ops_spec: Dict[str, Any], out_svg: Path) -
     return {
         "status": "ok" if not errors else "partial_with_errors",
         "source_svg": str(svg_path),
+        "source_sha256": sha256_file(svg_path),
         "edited_svg": str(out_svg),
+        "edited_sha256": sha256_file(out_svg),
         "case_id": ops_spec.get("case_id"),
         "operations_total": len(changelog),
         "operations_applied": sum(1 for c in changelog if c.get("applied")),
