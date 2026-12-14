@@ -30,6 +30,7 @@ SKILL_ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
 from font_utils import build_matplotlib_font_list, discover_system_fonts, has_cjk  # noqa: E402
+from mark_binding import bind_marks
 from validate_chart_spec import apply_filter, load_table_rows, to_float  # noqa: E402
 
 STYLES_PATH = SKILL_ROOT / "references" / "journal_styles.json"
@@ -49,7 +50,9 @@ def sha256_file(path: Path) -> str:
 
 
 def slug(raw: Any) -> str:
-    return re.sub(r"[^A-Za-z0-9_.-]+", "_", str(raw)).strip("_") or "item"
+    value = str(raw)
+    clean = re.sub(r"[^A-Za-z0-9_.-]+", "_", value).strip("_") or "item"
+    return clean if clean == value else clean + "-" + hashlib.sha256(value.encode()).hexdigest()[:8]
 
 
 def aggregate_values(vals: List[float], mode: str) -> float:
@@ -72,7 +75,7 @@ def compute_error(vals: List[float], err_vals: List[float], err_mode: str) -> Op
     if err_mode == "column":
         return float(np.mean(err_vals)) if err_vals else None
     if len(vals) < 2:
-        return 0.0
+        return None
     sd = float(np.std(vals, ddof=1))
     if err_mode == "sd":
         return sd
@@ -174,12 +177,15 @@ def inject_svg_lineage(
     tree = ET.parse(str(svg_path))
     root = tree.getroot()
 
+    bind_marks(root, lineage)
     gid_lookup: Dict[str, Dict[str, Any]] = {}
     for p in lineage.get("panels", []):
         sf = p.get("source_file_name", "")
         sh = p.get("source_sha256", "")
-        unit = p.get("y_unit") or p.get("colorbar_unit") or ""
+        unit = p.get("colorbar_unit" if p["chart_type"] in ("dotplot", "heatmap") else "y_unit") or ""
         for g in p.get("glyphs", []):
+            if g["gid"] in gid_lookup:
+                raise ValueError(f"Duplicate mark {g['gid']}. Check repeated cells and panel IDs.")
             gid_lookup[g["gid"]] = {**g, "source_file_name": sf, "source_sha256": sh, "unit": unit}
 
     stamped = 0
@@ -194,12 +200,15 @@ def inject_svg_lineage(
                 elem.set("data-source-sha256", str(info["source_sha256"])[:16])
             if info.get("source_rows"):
                 rows_list = info["source_rows"]
-                rows_str = ",".join(str(r) for r in rows_list[:20]) + (f"...(+{len(rows_list) - 20})" if len(rows_list) > 20 else "")
+                rows_str = ",".join(map(str, rows_list))
                 elem.set("data-source-rows", rows_str)
+            for field in ("x_key", "value_column", "size_value"):
+                if info.get(field) is not None:
+                    elem.set("data-" + field.replace("_", "-"), str(info[field]))
             if info.get("plotted_value") is not None:
-                elem.set("data-plotted-value", f"{float(info['plotted_value']):.6g}")
+                elem.set("data-plotted-value", f"{float(info['plotted_value']):.17g}")
             if info.get("error_value") is not None:
-                elem.set("data-error-value", f"{float(info['error_value']):.6g}")
+                elem.set("data-error-value", f"{float(info['error_value']):.17g}")
             if info.get("error_definition"):
                 elem.set("data-error-def", str(info["error_definition"]))
             if info.get("n") is not None:
@@ -257,7 +266,10 @@ def render_chart(
         if not df_path.exists():
             raise FileNotFoundError(f"Source data file not found for panel {p['panel_id']}: {df_rel}")
         fhash = sha256_file(df_path)
-        source_hashes[df_path.name] = {"path": str(df_path), "sha256": fhash, "size_bytes": df_path.stat().st_size}
+        source_key = df_path.name
+        if source_key in source_hashes and source_hashes[source_key]["path"] != str(df_path):
+            source_key = str(df_path)
+        source_hashes[source_key] = {"path": str(df_path), "sha256": fhash, "size_bytes": df_path.stat().st_size}
         headers, raw_rows = load_table_rows(df_path, p.get("sheet"))
         # Preserve original 1-based CSV row index (header = row 1, first data row = row 2)
         indexed = [(idx, r) for idx, r in enumerate(raw_rows, start=2)]
@@ -369,6 +381,15 @@ def render_chart(
                 return ordered
             return seen
 
+        def bind_replicates(collection, parent, xkey, category, row_ids, observations):
+            collection.set_gid(parent)
+            for row_id, observation in zip(row_ids, observations):
+                glyphs.append({
+                    "gid": f"{parent}-row-{row_id}", "svg_parent": parent,
+                    "kind": "replicate_point", "source_rows": [row_id],
+                    "x_key": xkey, "category": category, "plotted_value": observation, "n": 1,
+                })
+
         # Dispatch chart type
         if ctype in ("bar", "grouped_bar"):
             x_col = p["x_column"]
@@ -398,6 +419,8 @@ def render_chart(
                     row_ids = [ridx for ridx, _, _ in valid_pairs]
                     cat_total_n += len(yvals)
 
+                    if not yvals:
+                        continue
                     plotted = aggregate_values(yvals, agg_mode)
                     err_v = compute_error(yvals, evals, err_mode)
                     xpos = float(x_idx[xi] + (ci - (n_cats - 1) / 2.0) * bar_w)
@@ -411,7 +434,7 @@ def render_chart(
                         color=bar_color,
                         edgecolor="#0F172A",
                         linewidth=0.7,
-                        label=cat if (xi == 0 and cat_col) else None,
+                        label=cat if (cat_col and cat_total_n == len(yvals)) else None,
                         zorder=2,
                     )[0]
                     rect.set_gid(gid)
@@ -432,7 +455,7 @@ def render_chart(
                             xpos + jitter, yvals, s=max(10, float(preset["marker_size"]) ** 2 * 0.6),
                             color="#FFFFFF", edgecolors="#0F172A", linewidths=0.7, zorder=5,
                         )
-                        sc.set_gid(f"{gid}-pts")
+                        bind_replicates(sc, f"{gid}-pts", xk, cat if cat_col else xk, row_ids, yvals)
                         top_here = max(top_here, max(yvals))
 
                     y_top_data = max(y_top_data, top_here)
@@ -453,8 +476,8 @@ def render_chart(
                             "category": cat if cat_col else xk,
                             "source_rows": row_ids,
                             "raw_values": yvals,
-                            "plotted_value": round(plotted, 6),
-                            "error_value": round(err_v, 6) if err_v is not None else None,
+                            "plotted_value": plotted,
+                            "error_value": err_v if err_v is not None else None,
                             "error_definition": err_def or None,
                             "n": len(yvals),
                         }
@@ -465,7 +488,7 @@ def render_chart(
                     )
                 else:
                     for xi, xk in enumerate(x_cats):
-                        cnt = sum(g["n"] for g in glyphs if g["x_key"] == xk)
+                        cnt = sum(g["n"] for g in glyphs if g["kind"] == "bar" and g["x_key"] == xk)
                         series_map.append(
                             {"category": xk, "legend_label": xk, "color": explicit_colors.get(xk, colors[xi % len(colors)]), "marker": "bar", "n": cnt}
                         )
@@ -473,7 +496,7 @@ def render_chart(
             tick_labels = []
             for xk in x_cats:
                 if p.get("show_n") and not cat_col:
-                    nx = sum(g["n"] for g in glyphs if g["x_key"] == xk)
+                    nx = sum(g["n"] for g in glyphs if g["kind"] == "bar" and g["x_key"] == xk)
                     tick_labels.append(f"{xk}\n(n={nx})")
                 else:
                     tick_labels.append(xk)
@@ -503,18 +526,20 @@ def render_chart(
                     yvals = [yv for _, yv in valid]
                     row_ids = [ridx for ridx, _ in valid]
                     cat_n += len(yvals)
+                    if not yvals:
+                        continue
                     val = aggregate_values(yvals, agg_mode if agg_mode != "none" else "sum")
                     gid = f"glyph-{slug(pid)}-stack-{slug(cat)}-{xi}"
                     rect = ax.bar(
                         [x_idx[xi]], [val], bottom=[bottoms[xi]], width=0.58,
                         color=col_hex, edgecolor="#0F172A", linewidth=0.65,
-                        label=cat if xi == 0 else None, zorder=2,
+                        label=cat if cat_n == len(yvals) else None, zorder=2,
                     )[0]
                     rect.set_gid(gid)
                     bottoms[xi] += val
                     y_top_data = max(y_top_data, float(bottoms[xi]))
                     glyphs.append(
-                        {"gid": gid, "kind": "stacked_bar_segment", "x_key": xk, "category": cat, "source_rows": row_ids, "raw_values": yvals, "plotted_value": round(val, 6), "n": len(yvals)}
+                        {"gid": gid, "kind": "stacked_bar_segment", "x_key": xk, "category": cat, "source_rows": row_ids, "raw_values": yvals, "plotted_value": val, "n": len(yvals)}
                     )
                 series_map.append({"category": cat, "legend_label": cat, "color": col_hex, "marker": "bar", "n": cat_n})
             ax.set_xticks(x_idx)
@@ -549,6 +574,7 @@ def render_chart(
                         if xk is not None:
                             grouped.setdefault(xk, []).append((ridx, yv, ev))
                     x_keys = sorted(grouped.keys()) if x_is_num else [xk for xk in x_cats if xk in grouped]
+                    gid_line = f"glyph-{slug(pid)}-line-{slug(cat)}"
                     xs_plot, ys_plot, es_plot = [], [], []
                     all_rows_cat = []
                     for xi, xk in enumerate(x_keys):
@@ -566,22 +592,24 @@ def render_chart(
                         y_top_data = max(y_top_data, yv + (ev or 0.0))
                         glyphs.append(
                             {
-                                "gid": f"glyph-{slug(pid)}-line-{slug(cat)}",
+                                "gid": f"{gid_line}-pt-{xi}",
+                                "svg_parent": gid_line,
                                 "kind": "line_point",
                                 "x_key": xk,
                                 "category": cat,
                                 "source_rows": rids,
                                 "raw_values": yvals,
-                                "plotted_value": round(yv, 6),
-                                "error_value": round(ev, 6) if ev is not None else None,
+                                "plotted_value": yv,
+                                "error_value": ev if ev is not None else None,
                                 "error_definition": err_def or None,
                                 "n": len(yvals),
                             }
                         )
-                    gid_line = f"glyph-{slug(pid)}-line-{slug(cat)}"
+                    if not xs_plot:
+                        continue
                     if err_mode != "none" and any(e is not None for e in es_plot):
                         eb = ax.errorbar(
-                            xs_plot, ys_plot, yerr=[e or 0.0 for e in es_plot],
+                            xs_plot, ys_plot, yerr=[e if e is not None else np.nan for e in es_plot],
                             color=col_hex, marker=mk, linewidth=float(preset["data_linewidth"]),
                             markersize=float(preset["marker_size"]), capsize=2.8, elinewidth=0.95,
                             label=f"{cat} (n={len(all_rows_cat)})" if (p.get("show_n") and cat_col) else cat,
@@ -599,6 +627,7 @@ def render_chart(
                         ln.set_gid(gid_line)
                     series_map.append({"category": cat, "legend_label": cat, "color": col_hex, "marker": mk, "n": len(all_rows_cat)})
                 else:
+                    gid_sc = f"glyph-{slug(pid)}-scatter-{slug(cat)}"
                     pts_x, pts_y, pts_s, pts_r = [], [], [], []
                     for ridx, r in sub:
                         yv = to_float(r.get(y_col))
@@ -611,7 +640,15 @@ def render_chart(
                         sv = to_float(r.get(size_col)) if size_col else None
                         pts_s.append(max(18.0, sv * 6.0) if sv is not None else float(preset["marker_size"]) ** 2 * 1.4)
                         y_top_data = max(y_top_data, yv)
-                    gid_sc = f"glyph-{slug(pid)}-scatter-{slug(cat)}"
+                        glyphs.append({
+                            "gid": f"{gid_sc}-row-{ridx}", "svg_parent": gid_sc,
+                            "kind": "scatter_point", "category": cat,
+                            "x_key": xv if x_is_num else x_cats[int(xv)],
+                            "source_rows": [ridx], "plotted_value": yv, "n": 1,
+                            **({"size_value": sv} if size_col else {}),
+                        })
+                    if not pts_r:
+                        continue
                     sc = ax.scatter(
                         pts_x, pts_y, s=pts_s, color=col_hex, marker=mk,
                         edgecolors="#0F172A", linewidths=0.45, alpha=0.88,
@@ -619,16 +656,6 @@ def render_chart(
                         zorder=3,
                     )
                     sc.set_gid(gid_sc)
-                    glyphs.append(
-                        {
-                            "gid": gid_sc,
-                            "kind": "scatter_series",
-                            "category": cat,
-                            "source_rows": pts_r,
-                            "plotted_value": round(float(np.mean(pts_y)), 6) if pts_y else None,
-                            "n": len(pts_y),
-                        }
-                    )
                     series_map.append({"category": cat, "legend_label": cat, "color": col_hex, "marker": mk, "n": len(pts_y)})
 
             if not x_is_num:
@@ -646,6 +673,8 @@ def render_chart(
                 valid = [(ridx, yv) for ridx, yv in valid if yv is not None]
                 data_groups.append([yv for _, yv in valid])
                 row_groups.append([ridx for ridx, _ in valid])
+            if any(not group for group in data_groups):
+                raise ValueError(f"{pid}: a group has no numeric data. Review missing values before plotting.")
             positions = np.arange(len(x_cats), dtype=float)
 
             if ctype == "box":
@@ -681,7 +710,7 @@ def render_chart(
                         positions[xi] + jitter, vals, s=max(10, float(preset["marker_size"]) ** 2 * 0.65),
                         color="#FFFFFF", edgecolors="#0F172A", linewidths=0.7, zorder=4,
                     )
-                    sc.set_gid(f"glyph-{slug(pid)}-{ctype}-pts-{slug(xk)}")
+                    bind_replicates(sc, f"glyph-{slug(pid)}-{ctype}-pts-{slug(xk)}", xk, xk, rids, vals)
                 top_v = max(vals) if vals else 0.0
                 y_top_data = max(y_top_data, top_v)
                 anchor_map[xk] = (float(positions[xi]), top_v)
@@ -694,7 +723,7 @@ def render_chart(
                         "category": xk,
                         "source_rows": rids,
                         "raw_values": vals,
-                        "plotted_value": round(med, 6),
+                        "plotted_value": med,
                         "error_definition": "Median & IQR" if ctype == "box" else "Kernel density & Median",
                         "n": len(vals),
                     }
@@ -706,6 +735,7 @@ def render_chart(
             ax.set_xticklabels(tlabels, rotation=22 if len(x_cats) > 5 else 0, ha="right" if len(x_cats) > 5 else "center")
 
         elif ctype == "heatmap":
+            mesh_id = f"glyph-{slug(pid)}-heatmap-matrix"
             if p.get("row_label_column") and p.get("value_columns"):
                 rl_col = p["row_label_column"]
                 vcols = list(p["value_columns"])
@@ -718,11 +748,11 @@ def render_chart(
                         glyphs.append(
                             {
                                 "gid": f"glyph-{slug(pid)}-heat-{ri}-{ci}",
-                                "kind": "heatmap_cell",
+                                "kind": "heatmap_cell", "svg_parent": mesh_id, "grid_index": ri * mat.shape[1] + ci, "grid_size": int(mat.size),
                                 "x_key": vc,
                                 "category": row_labels[ri],
                                 "source_rows": [ridx],
-                                "plotted_value": round(val, 6) if val is not None else None,
+                                "plotted_value": val if val is not None else None,
                                 "n": 1 if val is not None else 0,
                             }
                         )
@@ -738,11 +768,15 @@ def render_chart(
                     val = to_float(r.get(c_col))
                     if xk in col_labels and yk in row_labels and val is not None:
                         ri, ci = row_labels.index(yk), col_labels.index(xk)
+                        if np.isfinite(mat[ri, ci]):
+                            raise ValueError(f"Repeated heatmap coordinates {xk}, {yk}. Resolve replicates explicitly.")
                         mat[ri, ci] = val
                         glyphs.append(
-                            {"gid": f"glyph-{slug(pid)}-heat-{ri}-{ci}", "kind": "heatmap_cell", "x_key": xk, "category": yk, "source_rows": [ridx], "plotted_value": round(val, 6), "n": 1}
+                            {"gid": f"glyph-{slug(pid)}-heat-{ri}-{ci}", "kind": "heatmap_cell", "svg_parent": mesh_id, "grid_index": ri * mat.shape[1] + ci, "grid_size": int(mat.size), "x_key": xk, "category": yk, "source_rows": [ridx], "plotted_value": val, "n": 1}
                         )
 
+            if not np.isfinite(mat).any():
+                raise ValueError(f"{pid}: heatmap has no numeric cells")
             center_zero = bool(p.get("center_zero", False)) or (np.nanmin(mat) < 0 < np.nanmax(mat))
             cmap = p.get("colormap") or ("RdBu_r" if center_zero else "viridis")
             if center_zero:
@@ -752,27 +786,32 @@ def render_chart(
                 vmin = float(np.nanmin(mat)) if not np.all(np.isnan(mat)) else 0.0
                 vmax = float(np.nanmax(mat)) if not np.all(np.isnan(mat)) else 1.0
 
-            im = ax.imshow(mat, aspect="auto", cmap=cmap, vmin=vmin, vmax=vmax)
-            im.set_gid(f"glyph-{slug(pid)}-heatmap-matrix")
+            im = ax.pcolormesh(np.arange(mat.shape[1] + 1) - 0.5,
+                               np.arange(mat.shape[0] + 1) - 0.5, mat,
+                               shading="flat", cmap=cmap, vmin=vmin, vmax=vmax)
+            im.set_gid(mesh_id)
+            ax.set_ylim(mat.shape[0] - 0.5, -0.5)
             ax.set_xticks(range(len(col_labels)))
             ax.set_xticklabels(col_labels, rotation=28, ha="right")
             ax.set_yticks(range(len(row_labels)))
             ax.set_yticklabels(row_labels)
 
             if p.get("annotate_cells", True) and mat.size <= 120:
-                mid = (vmin + vmax) / 2.0
-                span_c = max(1e-6, vmax - vmin)
                 for ri in range(mat.shape[0]):
                     for ci in range(mat.shape[1]):
                         v = mat[ri, ci]
                         if np.isnan(v):
                             continue
-                        norm_v = (v - vmin) / span_c
-                        txt_col = "#FFFFFF" if (norm_v < 0.28 or norm_v > 0.78) else "#0F172A"
-                        t = ax.text(ci, ri, f"{v:.2f}", ha="center", va="center", fontsize=max(5.8, float(preset["tick_font_pt"]) - 0.8), color=txt_col)
-                        t.set_gid(f"glyph-{slug(pid)}-heat-{ri}-{ci}")
+                        rgb = np.array(im.to_rgba(v)[:3])
+                        lin = np.where(rgb <= .04045, rgb / 12.92, ((rgb + .055) / 1.055)**2.4)
+                        txt_col = "#FFFFFF" if lin @ [0.2126, 0.7152, 0.0722] < .179 else "#000000"
+                        label = f"{v:.2f}" if not v or 0.01 <= abs(v) < 1e4 else f"{v:.2g}"
+                        t = ax.text(ci, ri, label, ha="center", va="center", fontsize=max(5.8, float(preset["tick_font_pt"]) - 0.8), color=txt_col)
+                        t.set_gid(f"glyph-{slug(pid)}-heat-{ri}-{ci}-label")
 
             cbar = fig.colorbar(im, ax=ax, fraction=0.055, pad=0.03)
+            if cbar.solids is not None:
+                cbar.solids.set_rasterized(False)
             cbar_lbl = axis_title_with_unit(p.get("colorbar_label", "Value"), p.get("colorbar_unit"))
             cbar.set_label(cbar_lbl, fontsize=float(preset["axis_label_pt"]) - 0.5, fontweight="bold")
             cbar.ax.tick_params(labelsize=float(preset["tick_font_pt"]) - 0.5)
@@ -784,7 +823,9 @@ def render_chart(
             lbl_col = p.get("label_column")
             fc_thr = float(p.get("fc_threshold", 1.0))
             p_thr = float(p.get("p_threshold", 0.05))
-            y_thr = p_thr if p.get("p_is_neg_log10") else (-math.log10(max(1e-300, p_thr)))
+            if fc_thr <= 0 or not 0 < p_thr <= 1:
+                raise ValueError("Provide positive fc_threshold and raw p_threshold in (0,1].")
+            y_thr = -math.log10(p_thr)
 
             buckets: Dict[str, List[Tuple[int, float, float, str]]] = {"Up": [], "Down": [], "NS": []}
             for ridx, r in indexed_rows:
@@ -792,7 +833,9 @@ def render_chart(
                 pv = to_float(r.get(y_col))
                 if fc is None or pv is None:
                     continue
-                nlogp = pv if p.get("p_is_neg_log10") else -math.log10(max(1e-300, pv))
+                if (pv < 0 if p.get("p_is_neg_log10") else not 0 < pv <= 1):
+                    raise ValueError(f"{pid} row {ridx}: check p-value scale or document a reporting limit.")
+                nlogp = pv if p.get("p_is_neg_log10") else -math.log10(pv)
                 lbl = str(r.get(lbl_col, "")).strip() if lbl_col else ""
                 if nlogp >= y_thr and fc >= fc_thr:
                     buckets["Up"].append((ridx, fc, nlogp, lbl))
@@ -813,7 +856,12 @@ def render_chart(
                     linewidths=0.35, label=f"{bname} (n={len(pts)})", zorder=2 if bname == "NS" else 3,
                 )
                 sc.set_gid(gid)
-                glyphs.append({"gid": gid, "kind": "volcano_group", "category": bname, "source_rows": [t[0] for t in pts], "n": len(pts)})
+                for row_id, fc, nlogp, label in pts:
+                    glyphs.append({
+                        "gid": f"{gid}-row-{row_id}", "svg_parent": gid, "kind": "volcano_point",
+                        "category": bname, "x_key": fc, "label": label, "source_rows": [row_id],
+                        "plotted_value": nlogp, "n": 1,
+                    })
                 series_map.append({"category": bname, "legend_label": f"{bname} (n={len(pts)})", "color": col_map[bname], "marker": "o", "n": len(pts)})
 
             ax.axvline(fc_thr, linestyle="--", linewidth=0.8, color=semantic["threshold_line"])
@@ -842,7 +890,7 @@ def render_chart(
                     ss.append(sv)
                     cs.append(cv)
                     rids.append(ridx)
-                    glyphs.append({"gid": f"glyph-{slug(pid)}-dot-{ridx}", "kind": "dotplot_point", "x_key": xk, "category": yk, "source_rows": [ridx], "plotted_value": round(cv, 6), "n": 1})
+                    glyphs.append({"gid": f"glyph-{slug(pid)}-dot-{ridx}", "kind": "dotplot_point", "svg_parent": f"glyph-{slug(pid)}-dotplot", "size_value": sv, "x_key": xk, "category": yk, "source_rows": [ridx], "plotted_value": cv, "n": 1})
             max_s = max(ss) if ss else 1.0
             sizes_pt = [22.0 + 180.0 * (v / max(1e-9, max_s)) for v in ss]
             cmap = p.get("colormap", "viridis")
@@ -855,9 +903,13 @@ def render_chart(
             ax.set_xlim(-0.5, len(x_cats) - 0.5)
             ax.set_ylim(-0.5, len(y_cats) - 0.5)
             cbar = fig.colorbar(sc, ax=ax, fraction=0.055, pad=0.03)
+            if cbar.solids is not None:
+                cbar.solids.set_rasterized(False)
             cbar.set_label(axis_title_with_unit(p.get("colorbar_label", c_col), p.get("colorbar_unit")), fontsize=float(preset["axis_label_pt"]) - 0.5, fontweight="bold")
             series_map.append({"category": c_col, "legend_label": c_col, "color": cmap, "marker": "dot", "n": len(rids)})
 
+        if not glyphs:
+            raise ValueError(f"{pid}: no numeric marks remain. Check columns, filters and missing values.")
         # Significance brackets (for bar / grouped_bar / box / violin)
         if p.get("significance"):
             y_needed = draw_significance_brackets(
@@ -950,6 +1002,10 @@ def render_chart(
                 "source_file": str(df_path),
                 "source_file_name": df_path.name,
                 "source_sha256": fhash,
+                **({"volcano": {"p_is_neg_log10": bool(p.get("p_is_neg_log10")),
+                                "fc_threshold": fc_thr, "p_threshold": p_thr}} if ctype == "volcano" else {}),
+                "sheet": p.get("sheet"),
+                "aggregate": agg_mode,
                 "columns_used": {
                     k: p.get(k)
                     for k in ("x_column", "y_column", "category_column", "error_column", "row_label_column", "value_columns", "size_column", "color_column", "label_column")
@@ -1056,6 +1112,7 @@ def render_chart(
         "svg_fonttype": "none (editable <text>)",
         "pdf_fonttype": "42 (TrueType selectable)",
         "font": font_meta,
+        "binding_version": 2,
         "source_files": source_hashes,
         "panels": panel_lineages,
         "outputs": outputs,

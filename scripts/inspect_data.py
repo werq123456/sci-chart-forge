@@ -427,10 +427,7 @@ def write_summary_md(report: Dict[str, Any], out_md: Path) -> None:
         kind = ext_d.get("kind", f["ext"])
         detail = f"sha256=`{f['sha256'][:12]}...`"
         if kind == "table" and ext_d.get("sheets"):
-            s0 = ext_d["sheets"][0]
-            detail += f", rows={s0['row_count']}, cols={s0['columns']}"
-            if s0["anomalies"]:
-                detail += f", anomalies={len(s0['anomalies'])}"
+            detail += f", sheets={len(ext_d['sheets'])}"
         elif kind == "pdf":
             detail += f", pages={ext_d.get('pages')}, extractor={ext_d.get('extractor')}"
         elif kind == "svg":
@@ -438,6 +435,7 @@ def write_summary_md(report: Dict[str, Any], out_md: Path) -> None:
         lines.append(f"- `{f['relative_path']}` ({f['size_bytes']} B, {kind}) — {detail}")
         if kind == "table":
             for sh in ext_d.get("sheets", []):
+                lines.append(f"  - [{sh['sheet']}] rows={sh['row_count']}, cols={sh['columns']}")
                 for an in sh.get("anomalies", [])[:5]:
                     lines.append(f"  - Anomaly [{sh['sheet']}]: {an}")
 

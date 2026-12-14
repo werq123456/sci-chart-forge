@@ -69,6 +69,8 @@ Inspect `/app/work/data_intake_summary.md` and `/app/work/data_intake.json`:
 1. **Author `/app/work/chart_spec.json`** conforming to `$SKILL_DIR/schemas/chart_spec.schema.json`:
    - Choose `journal_preset` from `$SKILL_DIR/references/journal_styles.json` (`nature_single`, `nature_double`, `cell_full`, `science_double`, `ieee_double`, `grant_cn`, `slide_16x9`).
    - Define 1 or more `panels` (`bar`, `grouped_bar`, `stacked_bar`, `line`, `scatter`, `box`, `violin`, `heatmap`, `volcano`, `dotplot`) with exact `data_file`, column names, `x_unit`/`y_unit`, `show_points` (recommended `true` for replicate bar/box plots), `show_n: true`, `error_mode` + explicit `error_definition`, and strictly source-grounded `significance` brackets (`source_ref` mandatory).
+   - For XLSX, set each panel's `sheet` to the exact tab name. Preserve the original row order and record filtering. For line charts repeated (series, x) values aggregate to a mean by default. Use `aggregate: "median"` only when justified. SD/SEM/CI require at least two observations. A singleton keeps its marker without an estimated error bar. Choose scatter to show each observation separately.
+   - Wide heatmaps use `row_label_column` and ordered `value_columns`. Long heatmaps use `x_column`, `y_column`, `color_column` with one value per pair. Resolve duplicate cells from source instructions. Check blanks against true zeros. For volcano plots supply the raw probability threshold (e.g. 0.05), setting `p_is_neg_log10` only for a transformed y column. Never silently assign an arbitrary limit to reported zero probabilities.
 2. **Run the Pre-Render Validation Gate** (must NOT return `FAIL`):
    ```bash
    python3 "$SKILL_DIR/scripts/validate_chart_spec.py" \
@@ -89,7 +91,7 @@ Inspect `/app/work/data_intake_summary.md` and `/app/work/data_intake.json`:
 
 ### Mode B — One-Command Journal Style Transfer or Data-Update Redraw
 
-To restyle for another journal or re-render after source data updates while keeping 100% lineage parity:
+To restyle for another journal or re-render after source data updates and verify the new lineage:
 ```bash
 python3 "$SKILL_DIR/scripts/render_chart.py" \
   --spec /app/work/chart_spec.json \
@@ -152,10 +154,12 @@ python3 "$SKILL_DIR/scripts/audit_chart.py" \
 Verify all 6 checkpoints in `/app/output/chart_audit.json`:
 - `1_scientific_entities`: zero misspelled or missing source entity names.
 - `2_spatial_layout`: non-blank PNG, `border_clipping_detected == false`, effective DPI ≥ preset min.
-- `3_data_encoding`: `source_hashes_verified > 0`, `errors == []` (bidirectional disk ↔ lineage ↔ SVG parity confirmed).
+- `3_data_encoding` for generated charts with `binding_version: 2` requires accessible sources and equal nonzero counts for `source_values_recomputed`, `svg_dom_values_verified` and `glyph_values_checked`. Resolve mismatches before claiming coverage. A summary glyph represents an entire box or violin. For external SVGs without lineage, document exactly which measurements can be recovered and which remain unknown.
 - `4_annotations_and_legend`: error-bar definitions & significance `source_ref` verified, CJK font checked.
 - `5_editable_source`: `selectable_text_count > 0`, `svg_lineage_stamped_groups > 0`.
 - `6_export_compliance`: PDF header valid and `text_selectable == true`.
+
+Spot-check the actual figure against the source. Pick a low and a high value in each panel, plus one exceptional value if present. Record the sheet, rows, column, calculation, unit and SVG ID. Read back the plotted position using the ticks or compare its fill with the color scale. Check that legends identify the right series and size encoding. Local path checks catch movement after rendering but do not establish that the chosen scale or scientific interpretation is right. When inputs change, regenerate the SVG, PDF, PNG, captions, lineage and result together. Keep the original for comparison.
 
 If any `FAIL` or genuine visual issue appears (border clipping, overlapping ticks, missing selectable text, or numerical parity mismatch), adjust `width_mm`/`height_mm`/`layout`/`legend_loc` and re-run (max 2–3 passes). Treat `WARN` checks as advisory—never delete accurate scientific labels or entities solely to silence a warning. Visually inspect the rendered PNG before final delivery.
 
@@ -167,7 +171,7 @@ If any `FAIL` or genuine visual issue appears (border clipping, overlapping tick
 python3 "$SKILL_DIR/scripts/build_result.py" \
   --case-json /input/case.json \
   --status completed \
-  --summary "Generated source-bound editable multi-panel scientific chart with 100% bidirectional data lineage and 6/6 audit checks passed." \
+  --summary "Editable chart and exports generated. See the attached audit for verified counts and limitations." \
   --editable-source /app/output/scientific_chart.svg \
   --editable-source /app/output/scientific_chart_spec.json \
   --export-file /app/output/scientific_chart.pdf \

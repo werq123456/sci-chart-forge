@@ -85,6 +85,83 @@ def verify_package(root: Path) -> Dict[str, Any]:
     }
 
 
+def check_source_marks(work: Path) -> None:
+    """Small, unsorted synthetic series. Check marks, edits and a changed source."""
+    import xml.etree.ElementTree as ET
+    from audit_chart import audit_all
+
+    csv = work / "readings.csv"
+    csv.write_text("t,v,batch,count,q\n2,5,A+B,5,1e-10\n1,2,A+B,4,2\n"
+                   "1,4,A+B,2,1\n1,7,A-B,8,3\n2,8,A-B,9,4\n", encoding="utf-8")
+    panels = []
+    for kind in ("line", "scatter", "heatmap", "dotplot"):
+        panel = dict(panel_id=kind, chart_type=kind, data_file=csv.name)
+        if kind == "heatmap":
+            panel.update(row_label_column="v", value_columns=["count", "q"],
+                         annotate_cells=False, colorbar_label="Reading")
+        else:
+            panel.update(x_column="t", y_column="v", x_unit="s", y_unit="V")
+            if kind == "dotplot":
+                panel.update(size_column="count", color_column="q", colorbar_label="q")
+            else:
+                panel.update(category_column="batch")
+            if kind == "line":
+                panel.update(error_mode="sd", error_definition="Sample SD")
+        panels.append(panel)
+    spec = work / "readings.json"
+    spec.write_text(json.dumps(dict(spec_version="1.0", case_id="synthetic", title="Instruments",
+                                   output_stem="readings", journal_preset="nature_double",
+                                   layout=dict(rows=2, cols=2), panels=panels)), encoding="utf-8")
+    svg = work / "readings.svg"
+    lineage = work / "readings_glyph_lineage.json"
+
+    def draw():
+        run_py("render_chart.py", ["--spec", str(spec), "--out-dir", str(work), "--base-dir", str(work)])
+        return ET.parse(svg)
+
+    def check(path):
+        return audit_all(path, work / "readings.png", work / "readings.pdf",
+                         lineage, "nature_double")["checkpoints"]["3_data_encoding"]
+
+    dom = draw()
+    audit = check(svg)
+    assert audit["status"] == "PASS", audit
+    assert audit["source_values_recomputed"] == audit["svg_dom_values_verified"] == 24
+    assert not dom.findall(".//{*}image")
+    point = dom.find(".//*[@data-source-rows='3,4']")
+    assert point.get("data-plotted-value") == "3" and point.get("data-x-key") == "1.0"
+    assert abs(float(point.get("data-error-value")) - 2**0.5) < 1e-12
+    assert float(dom.find(".//*[@id='glyph-heatmap-heat-0-1']").get("data-plotted-value")) == 1e-10
+    for operation, expected in [("move", "geometry"), ("remove", "Missing SVG mark"),
+                                ("duplicate", "Duplicate mark"), ("value", "inconsistent SVG value"),
+                                ("row", "source-rows"), ("error", "uncertainty")]:
+        changed = ET.parse(svg)
+        mark = changed.find(".//*[@data-source-rows='3,4']")
+        parent = next(e for e in changed.iter() if mark in list(e))
+        if operation == "move":
+            mark.set("x", "0")
+        elif operation == "remove":
+            parent.remove(mark)
+        elif operation == "duplicate":
+            parent.append(copy.deepcopy(mark))
+        elif operation == "value":
+            del mark.attrib["data-plotted-value"]
+        elif operation == "row":
+            mark.set("data-source-rows", "2,3")
+        else:
+            mark.set("data-error-value", "0")
+        path = work / "changed.svg"
+        changed.write(path, encoding="utf-8")
+        errors = check(path)["errors"]
+        assert any(expected in msg for msg in errors), (operation, errors)
+
+    csv.write_text(csv.read_text(encoding="utf-8").replace("1,4,A+B", "1,8,A+B"), encoding="utf-8")
+    assert any("inputs differ" in msg for msg in check(svg)["errors"])
+    updated = draw().find(".//*[@data-source-rows='3,4']")
+    assert updated.get("data-plotted-value") == "5" and updated.get("y") != point.get("y")
+    assert check(svg)["status"] == "PASS"
+
+
 def main() -> int:
     summary: Dict[str, Any] = {"tests": {}}
 
@@ -399,6 +476,9 @@ def main() -> int:
         res = json.loads((out_dir / "result.json").read_text(encoding="utf-8"))
         assert res["contract_check"]["all_verified"] is True
         summary["tests"]["7_build_result_contract"] = "PASS"
+
+        check_source_marks(work_dir)
+        summary["tests"]["8_numeric_marks"] = "PASS (24 marks, 6 mutations, source redraw)"
 
     pkg = verify_package(SKILL_ROOT)
     summary["package_constraints"] = pkg
