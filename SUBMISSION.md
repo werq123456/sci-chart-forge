@@ -12,7 +12,7 @@
 
 ## 好作品
 
-本作品交付一套完整、可复跑、源数据绑定的科研数据图表生成与保真编辑 Skill（`sci-chart-forge`），由 9 个模块化脚本、2 套 JSON Schema、3 份样式/配色/核查规范及离线自测套件组成：
+本作品交付一套完整、可复跑、源数据绑定的科研数据图表生成与保真编辑 Skill（`sci-chart-forge`），由 8 个模块化脚本、2 套 JSON Schema、3 份样式/配色/核查规范及离线自测套件组成：
 
 - **证据优先数据与 PDF/SVG 画像（`scripts/inspect_data.py`）**：单命令计算 `/input` 全文件 SHA-256 哈希，深度剖析 CSV/TSV/XLSX 列结构、精确行号、缺失值、混合非数值、IQR 异常值、千倍量级跨度与实体大小写变体，盘点已有 SVG DOM 与系统字体；并支持按需定点渲染/裁剪论文 PDF 指定页（`--render-pdf` / `--crop-rect`）以核对原图单位与误差定义。
 - **源数据绑定十类图表与双向血缘引擎（`scripts/validate_chart_spec.py` + `scripts/render_chart.py`）**：支持柱状图、分组柱状图、堆叠柱状图、折线图、散点图、箱线图、小提琴图、热图、火山图、气泡点图及多面板 `A/B/C` 组合图；强制 `svg.fonttype = 'none'` 与 `pdf.fonttype = 42` 保持矢量文字可编辑，自动将源文件名、行号与绘制数值写入 SVG DOM `data-source-*` 属性并同步生成 `*_glyph_lineage.json`，实现“数据行 ↔ 图元”双向可追溯；同时内置 `nature_single` / `nature_double` / `cell_full` / `science_double` / `ieee_double` / `grant_cn` / `slide_16x9` 七套可复用期刊样式预设与色盲友好配色，支持一键换样式与透明背景导出。

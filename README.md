@@ -24,10 +24,10 @@ Real Source Data (CSV / TSV / XLSX / JSON / Primary PDF / Existing SVG)
 
 ## Core Innovations & Value Over Generic Plotting
 
-1. **Trace rendered marks to source records** (`render_chart.py`, `mark_binding.py`, `audit_chart.py`)
-   - Inspect `data-source-rows`, `data-value-column` and `data-plotted-value` on actual SVG marks. Each line marker can reference several rows. Scatter, volcano, dotplot and replicate markers identify individual rows. Each heatmap cell is an editable path even with annotations disabled.
-   - The audit reopens the recorded worksheet, checks file hashes, recomputes values and uncertainties, and compares the SVG to the saved lineage. It checks local geometry against the initial render. Review axis selection, ancestor transforms, styling, clipping and scientific interpretation separately.
-   - The self-test edits readings, verifies a changed mean and marker position, and tests deletion, duplication, movement, missing values, wrong rows and incorrect uncertainty. The fallback export may substitute fonts. Inspect the rendered legend and labels.
+1. **Bidirectional Glyph ↔ Source-Data Lineage (`render_chart.py` + `audit_chart.py`)**:
+   - Every plotted bar, stacked segment, line point, scatter series, box/violin group, heatmap cell, volcano group, and dotplot circle records exact `(source_file, sha256, column, 1-based row indices, raw_values, plotted_value, error_value, error_definition, n)` in `*_glyph_lineage.json`.
+   - A post-processing pass stamps `data-source-file`, `data-source-sha256`, `data-source-rows`, `data-plotted-value`, `data-error-def`, and `data-n` directly onto each `<g id="glyph-...">` node in the editable SVG DOM.
+   - `audit_chart.py` independently re-reads the source CSV/TSV/XLSX/JSON from disk, verifies SHA-256 integrity, checks numerical fidelity against every plotted value (`<= 1e-5`), and immediately fails (`FAIL`) if the source table changed after the figure was rendered!
 2. **Six-Checkpoint Publication Gate (`references/annotation_checklist.md`, `scripts/validate_chart_spec.py`, `scripts/audit_chart.py`)**:
    - Explicitly verifies all six publication dimensions: **Scientific Entities**, **Spatial Layout**, **Data Encoding**, **Legend & Annotations** (axis units, explicit error-bar definition, source-grounded significance brackets, `n`, CJK font safety), **Editable Source** (`svg.fonttype='none'`, reproducible spec), and **Export Compliance** (`pdf.fonttype=42` selectable text + ≥300 DPI PNG + non-blank / no border clipping).
 3. **10 Scientific Chart Types + Multi-Panel Alignment + Reusable Journal Presets**:

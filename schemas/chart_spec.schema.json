@@ -105,7 +105,7 @@
           "size_column": { "type": "string" },
           "color_column": { "type": "string" },
           "fc_threshold": { "type": "number", "default": 1.0 },
-          "p_threshold": { "type": "number", "exclusiveMinimum": 0, "maximum": 1, "default": 0.05, "description": "Raw probability even if y is -log10(p)." },
+          "p_threshold": { "type": "number", "default": 0.05 },
           "p_is_neg_log10": { "type": "boolean", "default": false },
           "top_labels": { "type": "integer", "default": 8 },
           "significance": {

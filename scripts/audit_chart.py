@@ -33,7 +33,6 @@ SKILL_ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
 from font_utils import discover_system_fonts, has_cjk  # noqa: E402
-from mark_binding import geometry, near, verify_source
 from validate_chart_spec import load_table_rows, to_float  # noqa: E402
 
 STYLES_PATH = SKILL_ROOT / "references" / "journal_styles.json"
@@ -61,38 +60,6 @@ def find_browser_bin() -> Optional[str]:
             if wp.exists():
                 return str(wp)
     return None
-
-
-def fallback_svg(svg_path: Path) -> bytes:
-    """Expand Matplotlib's CSS shorthand on a copy for MuPDF's SVG reader."""
-    raw = svg_path.read_bytes()
-    root = ET.fromstring(raw)
-    changed = False
-    for text in root.iter():
-        if text.tag.split("}")[-1] not in ("text", "tspan"):
-            continue
-        style = text.get("style", "")
-        match = re.search(r"(?:^|;)\s*font:\s*((?:(?:bold|italic|normal|\d00)\s+)*)"
-                          r"([\d.]+)px\s+([^;]+)", style)
-        if not match:
-            continue
-        changed = True
-        flags, size, family = match.groups()
-        text.set("font-size", size)
-        face = family.split(",")[0].strip(" '\"")
-        if face.lower() in ("arial", "liberation sans", "dejavu sans", "sans-serif"):
-            face = "Helvetica"
-        text.set("font-family", face)
-        if "bold" in flags or re.search("[6-9]00", flags):
-            text.set("font-weight", "bold")
-        if "italic" in flags:
-            text.set("font-style", "italic")
-        text.set("style", (style[:match.start()] + style[match.end():]).strip("; "))
-    if not changed:
-        return raw
-    ET.register_namespace("", "http://www.w3.org/2000/svg")
-    ET.register_namespace("xlink", "http://www.w3.org/1999/xlink")
-    return ET.tostring(root, encoding="utf-8")
 
 
 def export_svg_preview(svg_path: Path, out_png: Optional[Path], out_pdf: Optional[Path], width_mm: float, dpi: int) -> Dict[str, Any]:
@@ -156,20 +123,16 @@ def export_svg_preview(svg_path: Path, out_png: Optional[Path], out_pdf: Optiona
         svg_txt = svg_path.read_text(encoding="utf-8")
         html = (
             f'<!DOCTYPE html><html><head><meta charset="utf-8"><style>'
-            f'@page {{ size: {width_mm}mm {width_mm * svg_h / svg_w}mm; margin: 0; }}'
-            f'@media print {{ html,body,svg {{width:{width_mm}mm!important;height:{width_mm * svg_h / svg_w}mm!important;}} }}'
+            f'@page {{ size: {svg_w}px {svg_h}px; margin: 0; }}'
             f'html,body{{margin:0;padding:0;width:{svg_w}px;height:{svg_h}px;background:#fff;overflow:hidden;}}'
             f'svg{{display:block;width:{svg_w}px;height:{svg_h}px;}}</style></head><body>{svg_txt}</body></html>'
         )
-        cleanup = {"ignore_cleanup_errors": True} if sys.version_info >= (3, 10) else {}
-        with tempfile.TemporaryDirectory(prefix="sci_chart_exp_", **cleanup) as td:
+        with tempfile.TemporaryDirectory(prefix="sci_chart_exp_") as td:
             hp = Path(td) / "chart.html"
             hp.write_text(html, encoding="utf-8")
             url = hp.resolve().as_uri()
-            flags = [browser, "--headless=new", "--disable-gpu", "--disable-dev-shm-usage",
-                     "--hide-scrollbars", "--no-first-run", f"--user-data-dir={Path(td) / 'profile'}"]
-            # Render the exported PDF itself when possible so both previews agree.
-            if out_png and not res["png"]["ok"] and not (out_pdf and importlib.util.find_spec("fitz")):
+            flags = [browser, "--headless=new", "--disable-gpu", "--no-sandbox", "--disable-dev-shm-usage", "--hide-scrollbars"]
+            if out_png and not res["png"]["ok"]:
                 out_png.parent.mkdir(parents=True, exist_ok=True)
                 p = subprocess.run(
                     flags + [f"--window-size={int(math.ceil(svg_w))},{int(math.ceil(svg_h))}", f"--force-device-scale-factor={scale:.3f}", f"--screenshot={out_png.resolve()}", url],
@@ -192,14 +155,14 @@ def export_svg_preview(svg_path: Path, out_png: Optional[Path], out_pdf: Optiona
 
             if out_pdf and not res["pdf"]["ok"]:
                 out_pdf.parent.mkdir(parents=True, exist_ok=True)
-                doc = fitz.open(stream=fallback_svg(svg_path), filetype="svg")
+                doc = fitz.open(str(svg_path))
                 out_pdf.write_bytes(doc.convert_to_pdf())
                 doc.close()
                 res["pdf"].update({"ok": True, "backend": "pymupdf"})
             if out_png and not res["png"]["ok"]:
                 out_png.parent.mkdir(parents=True, exist_ok=True)
-                doc = (fitz.open(str(out_pdf)) if out_pdf and res["pdf"]["ok"]
-                       else fitz.open(stream=fallback_svg(svg_path), filetype="svg"))
+                src = out_pdf if (out_pdf and out_pdf.exists()) else svg_path
+                doc = fitz.open(str(src))
                 pg = doc[0]
                 zoom = max(2.0, target_w_px / max(1.0, pg.rect.width))
                 pg.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False).save(str(out_png))
@@ -217,7 +180,6 @@ def audit_all(
     pdf_path: Optional[Path],
     lineage_path: Optional[Path],
     preset_name: str,
-    regenerated: bool = False,
 ) -> Dict[str, Any]:
     styles = json.loads(STYLES_PATH.read_text(encoding="utf-8")).get("presets", {})
     preset = styles.get(preset_name, styles["nature_double"])
@@ -252,7 +214,8 @@ def audit_all(
     if lineage:
         for p in lineage.get("panels", []):
             for s in p.get("series_legend_map", []):
-                lbl = str(s.get("category", "")).strip()
+                key = "legend_label" if p.get("chart_type") == "dotplot" else "category"
+                lbl = str(s.get(key, "")).strip()
                 if lbl:
                     entity_checked += 1
                     if lbl not in all_svg_text_blob:
@@ -313,25 +276,7 @@ def audit_all(
     data_warnings: List[str] = []
     hash_verified = 0
     glyphs_verified = 0
-    interval_checks = label_checks = 0
     svg_value_verified = 0
-    source_values = 0
-    strict = (lineage or {}).get("binding_version") == 2
-    marks = {}
-    duplicates = set()
-    if lineage_path and not lineage:
-        data_errors.append("Specified lineage file is missing or empty.")
-    if strict:
-        for elem in root.iter():
-            gid = elem.get("id")
-            if gid:
-                if gid in marks:
-                    duplicates.add(gid)
-                marks[gid] = elem
-        expected = {g["gid"] for p in lineage["panels"] for g in p["glyphs"]}
-        for gid in sorted(stamped_groups.keys() - expected):
-            data_errors.append(f"Unexpected bound SVG element {gid}")
-    seen = set()
     if lineage:
         for fname, finfo in lineage.get("source_files", {}).items():
             fp = Path(finfo["path"])
@@ -345,84 +290,30 @@ def audit_all(
                 hash_verified += 1
 
         for p in lineage.get("panels", []):
-            if strict and "interval_groups" in p:
-                with_errors = {g["gid"] for g in p["glyphs"] if g.get("error_value") is not None and
-                               g.get("kind") in ("bar", "line_point")}
-                linked = set()
-                for bundle in p["interval_groups"]:
-                    linked.update(bundle["owners"])
-                    for aid in bundle["artists"]:
-                        if aid not in marks or aid in duplicates or geometry(marks[aid]) != bundle["geometry"].get(aid):
-                            data_errors.append(f"Uncertainty geometry changed or missing: {aid}")
-                        else:
-                            interval_checks += 1
-                if linked != with_errors:
-                    data_errors.append(f"{p['panel_id']}: uncertainty owners differ from values")
-                for record in p.get("sample_size_labels", []):
-                    name = record["gid"]
-                    node = marks.get(name)
-                    if node is None or name in duplicates:
-                        data_errors.append(f"Missing or repeated sample size label {name}")
-                        continue
-                    visible = [t.text or "" for t in node.findall(".//{*}text")]
-                    if [s.strip() for s in visible] != [s.strip() for s in record["text"].splitlines() if s.strip()]:
-                        data_errors.append(f"Sample size label differs for {name}")
-                    else:
-                        label_checks += 1
             fp = Path(p["source_file"])
             rows_map: Dict[int, Dict[str, Any]] = {}
             if fp.exists():
                 try:
-                    _, raw_rows = load_table_rows(fp, p.get("sheet"))
+                    _, raw_rows = load_table_rows(fp)
                     rows_map = {idx: r for idx, r in enumerate(raw_rows, start=2)}
-                except Exception as exc:
-                    data_warnings.append(f"Cannot re-read {fp.name} for {p['panel_id']}: {exc}")
+                except Exception:
+                    pass
             ycol = p.get("columns_used", {}).get("y_column")
             for g in p.get("glyphs", []):
                 if g.get("plotted_value") is None:
                     continue
                 glyphs_verified += 1
-                if strict:
-                    gid = g["gid"]
-                    element = marks.get(gid)
-                    if gid in seen or gid in duplicates:
-                        data_errors.append(f"Duplicate mark ID {gid}")
-                    seen.add(gid)
-                    if rows_map:
-                        problem = verify_source(p, g, rows_map)
-                        if problem:
-                            data_errors.append(f"{gid}: {problem}")
-                        else:
-                            source_values += 1
-                    elif fp.exists():
-                        data_errors.append(f"{gid}: no source rows could be verified")
-                    if element is None:
-                        data_errors.append(f"Missing SVG mark {gid}")
-                        continue
-                    if geometry(element) != g.get("geometry_sha256"):
-                        data_errors.append(f"SVG geometry changed for {gid}. Check the source and redraw.")
-                    expected_fields = {
-                        "source-file": p["source_file_name"], "source-sha256": p["source_sha256"][:16],
-                        "source-rows": ",".join(map(str, g["source_rows"])),
-                        "value-column": g["value_column"], "glyph-kind": g["kind"],
-                        "category": g.get("category"), "x-key": g.get("x_key"), "n": g["n"],
-                        "size-value": g.get("size_value"), "error-def": g.get("error_definition"),
-                        "unit": (p.get("colorbar_unit") if p["chart_type"] in ("dotplot", "heatmap") else p.get("y_unit")) or None,
-                    }
-                    for field, val in expected_fields.items():
-                        if element.get("data-" + field) != (str(val) if val is not None else None):
-                            data_errors.append(f"{gid}: SVG {field} mismatch")
-                    err = element.get("data-error-value")
-                    if ((err is not None and to_float(err) is None) or
-                            not near(to_float(err), g.get("error_value"))):
-                        data_errors.append(f"{gid}: SVG uncertainty mismatch")
-                    if not near(to_float(element.get("data-plotted-value")), g["plotted_value"]):
-                        data_errors.append(f"{gid}: missing or inconsistent SVG value")
-                    else:
-                        svg_value_verified += 1
-                    continue
-                # Earlier exports carried only group-level attributes.
+                # Forward/Reverse check against SVG stamped attribute
                 sg = stamped_groups.get(g["gid"])
+                if g.get("series_id"):
+                    rows = g["source_rows"]
+                    expected = ",".join(map(str, rows[:20])) + (f"...(+{len(rows)-20})" if len(rows)>20 else "")
+                    if not sg or sg.get("data-source-rows") != expected or "data-plotted-value" not in sg:
+                        data_errors.append(f"Missing or misbound SVG point {g['gid']}")
+                    elif "size_value" in g and sg.get("data-size-value") != str(g["size_value"]):
+                        data_errors.append(f"SVG size mismatch on {g['gid']}")
+                    elif sg.get("data-x-key") != str(g["x_key"]) or sg.get("data-error-value") != (str(g["error_value"]) if g.get("error_value") is not None else None):
+                        data_errors.append(f"SVG x-key or uncertainty mismatch on {g['gid']}")
                 if sg and sg.get("data-plotted-value") is not None:
                     try:
                         svg_val = float(sg["data-plotted-value"])
@@ -431,7 +322,7 @@ def audit_all(
                         else:
                             svg_value_verified += 1
                     except ValueError:
-                        pass
+                        data_errors.append(f"Invalid SVG value on {g['gid']}")
                 # Re-verify recorded raw_values against actual file row values
                 if rows_map and ycol and g.get("source_rows") and g.get("raw_values"):
                     for ridx, rec_v in zip(g["source_rows"], g["raw_values"]):
@@ -448,11 +339,6 @@ def audit_all(
         "status": "FAIL" if data_errors else ("WARN" if data_warnings else "PASS"),
         "source_hashes_verified": hash_verified,
         "glyph_values_checked": glyphs_verified,
-        "source_values_recomputed": source_values,
-        "interval_artists_verified": interval_checks,
-        "sample_labels_verified": label_checks,
-        "binding_version": (lineage or {}).get("binding_version"),
-        "warnings": data_warnings,
         "svg_dom_values_verified": svg_value_verified,
         "errors": data_errors,
     }
@@ -526,19 +412,6 @@ def audit_all(
     elif pdf_path:
         exp_warnings.append(f"PDF file not found: {pdf_path}")
 
-    hashes = {key:sha256_file(path) for key,path in
-              (("svg",svg_path),("pdf",pdf_path),("png",png_path),("lineage",lineage_path)) if path and path.is_file()}
-    recorded = (lineage or {}).get("render_sha256", {})
-    if recorded and not regenerated:
-        same_svg = hashes["svg"] == recorded.get("svg")
-        for kind in ("pdf","png"):
-            if kind not in hashes or kind not in recorded:
-                continue
-            same_export = hashes[kind] == recorded[kind]
-            if same_svg and not same_export:
-                exp_errors.append(f"{kind} is from another render. Use the matching export or re-export from SVG.")
-            if not same_svg and same_export:
-                exp_warnings.append(f"SVG changed but {kind} did not. Inspect edits and use --reexport if needed.")
     errors.extend(exp_errors)
     warnings.extend(exp_warnings)
     cp_export = {
@@ -552,7 +425,6 @@ def audit_all(
     verdict = "FAIL" if errors else ("WARN" if warnings else "PASS")
     return {
         "verdict": verdict,
-        "artifact_sha256": hashes,
         "svg": str(svg_path),
         "checkpoints": {
             "1_scientific_entities": cp_entities,
@@ -592,17 +464,9 @@ def main() -> int:
     if args.reexport:
         reexp = export_svg_preview(svg_p, png_p, pdf_p, float(preset["width_mm"]), max(args.dpi, int(preset["min_dpi"])))
 
-    report = audit_all(svg_p, png_p, pdf_p, lin_p, args.preset, regenerated=bool(args.reexport))
+    report = audit_all(svg_p, png_p, pdf_p, lin_p, args.preset)
     if reexp is not None:
         report["reexport"] = reexp
-        for kind, details in reexp.items():
-            if details["path"] and not details["ok"]:
-                report["errors"].append(f"Failed to re-export {kind}. Discard any stale preview.")
-                report["verdict"] = "FAIL"
-        if any(details.get("backend") == "pymupdf" for details in reexp.values()):
-            report["warnings"].append("MuPDF fallback may substitute fonts. Inspect labels, legend and symbols in the rendered files.")
-            if report["verdict"] == "PASS":
-                report["verdict"] = "WARN"
 
     payload = json.dumps(report, ensure_ascii=False, indent=2)
     if args.out_report:

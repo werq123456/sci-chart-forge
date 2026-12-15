@@ -5,7 +5,7 @@
 ## Files Included
 
 1. **Mode A — Multi-Panel Source-Bound Scientific Chart (`example_chart_spec.json`)**
-   - Source tables: `example_expression.csv` (replicates with 1 explicit NA row), `example_heatmap.csv` (pathway Z-score matrix) and example_statistics.csv (supplied synthetic adjusted p-values for annotations).
+   - Source tables: `example_expression.csv` (replicates with 1 explicit NA row), `example_heatmap.csv` (pathway Z-score matrix).
    - Illustrative editable SVG output: `example_chart_output.svg` (`svg.fonttype='none'`, with embedded `data-source-file`, `data-source-sha256`, `data-source-rows`, `data-plotted-value`, `data-n` attributes).
    - Run:
      ```bash
