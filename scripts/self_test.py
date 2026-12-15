@@ -132,6 +132,15 @@ def check_source_marks(work: Path) -> None:
     assert point.get("data-plotted-value") == "3" and point.get("data-x-key") == "1.0"
     assert abs(float(point.get("data-error-value")) - 2**0.5) < 1e-12
     assert float(dom.find(".//*[@id='glyph-heatmap-heat-0-1']").get("data-plotted-value")) == 1e-10
+    assert audit["interval_artists_verified"] >= 3
+    groups = json.loads(lineage.read_bytes())["panels"][0]["interval_groups"]
+    for artist in groups[0]["artists"]:
+        changed = ET.parse(svg)
+        obj = changed.find(f".//*[@id='{artist}']")
+        obj.set("transform", "translate(0 19)")
+        path = work / "shifted.svg"
+        changed.write(path, encoding="utf-8")
+        assert any("Uncertainty geometry" in e for e in check(path)["errors"])
     for operation, expected in [("move", "geometry"), ("remove", "Missing SVG mark"),
                                 ("duplicate", "Duplicate mark"), ("value", "inconsistent SVG value"),
                                 ("row", "source-rows"), ("error", "uncertainty")]:
@@ -303,7 +312,7 @@ def main() -> int:
         )
         aud = json.loads((out_dir / "chart_audit.json").read_text(encoding="utf-8"))
         assert aud["verdict"] == "PASS", f"Expected PASS, got {aud['verdict']}: errors={aud['errors']} warnings={aud['warnings']}"
-        assert aud["checkpoints"]["3_data_encoding"]["source_hashes_verified"] == 2
+        assert aud["checkpoints"]["3_data_encoding"]["source_hashes_verified"] == 3
         assert aud["checkpoints"]["5_editable_source"]["svg_lineage_stamped_groups"] >= 20
         assert aud["checkpoints"]["6_export_compliance"]["pdf_audit"]["text_selectable"] is True
         summary["tests"]["2_multipanel_and_6_checkpoints"] = {
@@ -379,6 +388,12 @@ def main() -> int:
         # Restore CSV
         expr_csv.write_text(orig_csv_text, encoding="utf-8")
         run_py("render_chart.py", ["--spec", str(spec_path), "--out-dir", str(out_dir), "--base-dir", str(in_dir)])
+        # Verify the actual restored render. The first audit belongs to different bytes.
+        run_py("audit_chart.py", ["--svg", str(out_dir / "mapk_multipanel.svg"),
+                                   "--png", str(out_dir / "mapk_multipanel.png"),
+                                   "--pdf", str(out_dir / "mapk_multipanel.pdf"),
+                                   "--lineage", str(out_dir / "mapk_multipanel_glyph_lineage.json"),
+                                   "--out-report", str(out_dir / "chart_audit.json")])
         summary["tests"]["4_style_transfer_and_live_data_sync"] = "PASS (stale detected & synced)"
 
         # Test 5: Mode C — Non-destructive source-preserving SVG edit
@@ -474,11 +489,11 @@ def main() -> int:
             ],
         )
         res = json.loads((out_dir / "result.json").read_text(encoding="utf-8"))
-        assert res["contract_check"]["all_verified"] is True
+        assert res["contract_check"]["all_verified"] is True, res["contract_check"]
         summary["tests"]["7_build_result_contract"] = "PASS"
 
         check_source_marks(work_dir)
-        summary["tests"]["8_numeric_marks"] = "PASS (24 marks, 6 mutations, source redraw)"
+        summary["tests"]["8_numeric_marks"] = "PASS (24 marks, value and geometry mutations including interval components, source redraw)"
 
     pkg = verify_package(SKILL_ROOT)
     summary["package_constraints"] = pkg

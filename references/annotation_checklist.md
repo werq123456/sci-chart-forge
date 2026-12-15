@@ -33,3 +33,11 @@ Every scientific data figure generated or edited by `sci-chart-forge` is audited
 ## 6. Export Compliance (`export_compliance`)
 - Deliver real rendered `.pdf` (`pdf.fonttype = 42`, selectable embedded TrueType text) and `.png` (≥300 DPI at target journal physical width in mm; optional `.tiff` or transparent background when requested).
 - Verify effective print font sizes (`>= preset.min_font_pt`), stroke widths (`>= preset.min_stroke_pt`), non-blank pixel rendering, and exact pixel dimensions.
+
+## Numerical checks
+
+Grouped bar labels show the number of valid plotted observations for each category. Equal counts can share one line. Unequal groups are named individually. For pre-aggregated rows keep show_n off and cite the original n explicitly. Distinguish standard deviation from SEM and confidence intervals. The ci95 helper uses a normal approximation (1.96 SEM), so use it only when appropriate.
+
+An optional significance source_ref can include file, locator, evidence, row (header row 1), p_column, group_column and label_column. See the synthetic statistics CSV. The supplied values and labels must match the source exactly. Verify the test, correction method and conditions independently. A changed replicate file may invalidate earlier statistics even when the statistics CSV itself is unchanged.
+
+SVG interval_groups in the lineage record stem and cap IDs separately. Geometry checks detect later changes against the saved drawing. Check the initial drawing against source values and actual axis ticks. After an SVG edit use --reexport and keep the new audit. Do not reuse a previous render's report.

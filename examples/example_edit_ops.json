@@ -6,23 +6,35 @@
     {
       "op": "replace_text",
       "match_text": "Target Gene mRNA Expression",
-      "new_text": "qRT-PCR Target Gene Expression",
-      "reason": "Specify assay modality in Panel A title per reviewer request.",
-      "source_ref": {"file": "example_expression.csv", "locator": "Methods", "evidence": "qRT-PCR relative mRNA expression"}
+      "new_text": "Relative mRNA Expression by Treatment",
+      "reason": "Clarify the grouping shown in the supplied table.",
+      "source_ref": {
+        "file": "example_expression.csv",
+        "locator": "header row",
+        "evidence": "Gene, Treatment and RelExpr columns"
+      }
     },
     {
       "op": "replace_color",
       "old_color": "#0072B2",
       "new_color": "#3C5488",
       "reason": "Switch Vehicle series from Okabe-Ito blue to Nature NPG navy without altering bar heights.",
-      "source_ref": {"file": "references/palettes.json", "locator": "nature_npg[0]", "evidence": "#3C5488"}
+      "source_ref": {
+        "file": "references/palettes.json",
+        "locator": "nature_npg[0]",
+        "evidence": "#3C5488"
+      }
     },
     {
       "op": "verify_legend_against_table",
       "data_file": "example_expression.csv",
       "category_column": "Treatment",
       "reason": "Confirm edited SVG legend retains exact 1:1 parity with Treatment column.",
-      "source_ref": {"file": "example_expression.csv", "locator": "Treatment col", "evidence": "Vehicle, Trametinib 10nM"}
+      "source_ref": {
+        "file": "example_expression.csv",
+        "locator": "Treatment col",
+        "evidence": "Vehicle, Trametinib 10nM"
+      }
     }
   ]
 }

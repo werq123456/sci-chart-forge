@@ -134,8 +134,8 @@ def draw_significance_brackets(
         xg = sig.get("x_group")
         key_a = f"{xg}::{ka}" if xg and f"{xg}::{ka}" in anchor_map else ka
         key_b = f"{xg}::{kb}" if xg and f"{xg}::{kb}" in anchor_map else kb
-        if key_a not in anchor_map or key_b not in anchor_map:
-            continue
+        if key_a not in anchor_map or key_b not in anchor_map or key_a == key_b:
+            raise ValueError(f"{pid}: unresolved comparison {ka} / {kb} for {xg}. Check filters and group names.")
         xa, ya = anchor_map[key_a]
         xb, yb = anchor_map[key_b]
         y_line = max(cur_y, max(ya, yb) + span * 0.05)
@@ -270,6 +270,35 @@ def render_chart(
         if source_key in source_hashes and source_hashes[source_key]["path"] != str(df_path):
             source_key = str(df_path)
         source_hashes[source_key] = {"path": str(df_path), "sha256": fhash, "size_bytes": df_path.stat().st_size}
+        for sig in p.get("significance") or []:
+            ref = sig.get("source_ref") or {}
+            if not ref.get("file"):
+                continue
+            provenance = Path(ref["file"])
+            if not provenance.is_absolute():
+                provenance = (base_dir or df_path.parent) / provenance
+            if not provenance.is_file():
+                if ref.get("row") or ref.get("p_column"):
+                    raise ValueError(f"Missing statistics file: {provenance}")
+                print(f"Review source locator manually: {provenance}", file=sys.stderr)
+                continue
+            key = provenance.name
+            if key in source_hashes and Path(source_hashes[key]["path"]).resolve() != provenance.resolve():
+                key = str(provenance)
+            source_hashes[key] = {"path":str(provenance),"sha256":sha256_file(provenance),
+                                  "size_bytes":provenance.stat().st_size}
+            if "p_column" in ref:
+                _, records = load_table_rows(provenance, ref.get("sheet"))
+                index = int(ref["row"])-2
+                if not 0 <= index < len(records):
+                    raise ValueError(f"Invalid statistics row {ref['row']}")
+                observed = records[index]
+                actual = to_float(observed.get(ref["p_column"]))
+                if actual is None or not 0 <= actual <= 1 or not math.isclose(float(sig["p_value"]),actual,rel_tol=1e-10):
+                    raise ValueError(f"p-value mismatch at {provenance.name} row {index+2}")
+                for column, field in (("group_column","x_group"),("label_column","label")):
+                    if column in ref and str(observed.get(ref[column])).strip() != str(sig[field]):
+                        raise ValueError(f"Statistics {field} mismatch at {provenance.name} row {index+2}")
         headers, raw_rows = load_table_rows(df_path, p.get("sheet"))
         # Preserve original 1-based CSV row index (header = row 1, first data row = row 2)
         indexed = [(idx, r) for idx, r in enumerate(raw_rows, start=2)]
@@ -390,6 +419,19 @@ def render_chart(
                     "x_key": xkey, "category": category, "plotted_value": observation, "n": 1,
                 })
 
+        intervals = []
+        count_labels = []
+
+        def interval_artists(container, base, owners):
+            # Matplotlib stores the stem collection and the caps apart from the mean.
+            identifiers = []
+            for category, artists in (("stem", container[2]), ("cap", container[1])):
+                for position, artist in enumerate(artists):
+                    name = base + ("-err" if category == "stem" and not position else f"-err-{category}-{position}")
+                    artist.set_gid(name)
+                    identifiers.append(name)
+            intervals.append(dict(owners=owners, artists=identifiers))
+
         # Dispatch chart type
         if ctype in ("bar", "grouped_bar"):
             x_col = p["x_column"]
@@ -445,8 +487,7 @@ def render_chart(
                             [xpos], [plotted], yerr=[err_v], fmt="none",
                             ecolor=semantic["error_bar"], elinewidth=0.95, capsize=2.8, zorder=4,
                         )
-                        for ln in eb[2]:
-                            ln.set_gid(f"{gid}-err")
+                        interval_artists(eb, gid, [gid])
                         top_here = max(top_here, plotted + err_v)
 
                     if p.get("show_points") and len(yvals) > 1:
@@ -495,14 +536,25 @@ def render_chart(
 
             tick_labels = []
             for xk in x_cats:
-                if p.get("show_n") and not cat_col:
-                    nx = sum(g["n"] for g in glyphs if g["kind"] == "bar" and g["x_key"] == xk)
-                    tick_labels.append(f"{xk}\n(n={nx})")
-                else:
-                    tick_labels.append(xk)
+                bars_here = [g for g in glyphs if g["kind"]=="bar" and g["x_key"]==xk]
+                label = xk
+                if p.get("show_n") and bars_here:
+                    counts = [g["n"] for g in bars_here]
+                    if not cat_col:
+                        label += f"\n(n={counts[0]})"
+                    elif len(bars_here)==len(cats) and len(set(counts))==1:
+                        label += f"\n(n={counts[0]} each)"
+                    else:
+                        label += "".join(f"\n{g['category']} n={g['n']}" for g in bars_here)
+                tick_labels.append(label)
             ax.set_xticks(x_idx)
             rot = 25 if (len(x_cats) > 5 or any(len(s) > 12 for s in x_cats)) else 0
-            ax.set_xticklabels(tick_labels, rotation=rot, ha="right" if rot else "center")
+            tick_objects = ax.set_xticklabels(tick_labels, rotation=rot, ha="right" if rot else "center")
+            if p.get("show_n"):
+                for xi, (obj, label) in enumerate(zip(tick_objects, tick_labels)):
+                    gid_count = f"sample-{slug(pid)}-{xi}"
+                    obj.set_gid(gid_count)
+                    count_labels.append({"gid":gid_count, "text":label, "x_key":x_cats[xi]})
 
         elif ctype == "stacked_bar":
             x_col = p["x_column"]
@@ -616,6 +668,7 @@ def render_chart(
                             zorder=3,
                         )
                         eb[0].set_gid(gid_line)
+                        interval_artists(eb, gid_line, [f"{gid_line}-pt-{k}" for k,e in enumerate(es_plot) if e is not None])
                     else:
                         ln = ax.plot(
                             xs_plot, ys_plot, color=col_hex, marker=mk,
@@ -1018,6 +1071,8 @@ def render_chart(
                 "error_definition": err_def or None,
                 "rows_used": len(indexed_rows),
                 "series_legend_map": series_map,
+                "interval_groups": intervals,
+                "sample_size_labels": count_labels,
                 "glyphs": glyphs,
             }
         )
@@ -1120,6 +1175,7 @@ def render_chart(
 
     injection_stats = inject_svg_lineage(svg_path, lineage)
     lineage["svg_lineage_injection"] = injection_stats
+    lineage["render_sha256"] = {k:sha256_file(Path(v)) for k,v in outputs.items() if k in {"svg","pdf","png"}}
 
     lineage_path = out_dir / f"{stem}_glyph_lineage.json"
     lineage_path.write_text(json.dumps(lineage, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

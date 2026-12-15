@@ -217,6 +217,7 @@ def audit_all(
     pdf_path: Optional[Path],
     lineage_path: Optional[Path],
     preset_name: str,
+    regenerated: bool = False,
 ) -> Dict[str, Any]:
     styles = json.loads(STYLES_PATH.read_text(encoding="utf-8")).get("presets", {})
     preset = styles.get(preset_name, styles["nature_double"])
@@ -312,6 +313,7 @@ def audit_all(
     data_warnings: List[str] = []
     hash_verified = 0
     glyphs_verified = 0
+    interval_checks = label_checks = 0
     svg_value_verified = 0
     source_values = 0
     strict = (lineage or {}).get("binding_version") == 2
@@ -343,6 +345,30 @@ def audit_all(
                 hash_verified += 1
 
         for p in lineage.get("panels", []):
+            if strict and "interval_groups" in p:
+                with_errors = {g["gid"] for g in p["glyphs"] if g.get("error_value") is not None and
+                               g.get("kind") in ("bar", "line_point")}
+                linked = set()
+                for bundle in p["interval_groups"]:
+                    linked.update(bundle["owners"])
+                    for aid in bundle["artists"]:
+                        if aid not in marks or aid in duplicates or geometry(marks[aid]) != bundle["geometry"].get(aid):
+                            data_errors.append(f"Uncertainty geometry changed or missing: {aid}")
+                        else:
+                            interval_checks += 1
+                if linked != with_errors:
+                    data_errors.append(f"{p['panel_id']}: uncertainty owners differ from values")
+                for record in p.get("sample_size_labels", []):
+                    name = record["gid"]
+                    node = marks.get(name)
+                    if node is None or name in duplicates:
+                        data_errors.append(f"Missing or repeated sample size label {name}")
+                        continue
+                    visible = [t.text or "" for t in node.findall(".//{*}text")]
+                    if [s.strip() for s in visible] != [s.strip() for s in record["text"].splitlines() if s.strip()]:
+                        data_errors.append(f"Sample size label differs for {name}")
+                    else:
+                        label_checks += 1
             fp = Path(p["source_file"])
             rows_map: Dict[int, Dict[str, Any]] = {}
             if fp.exists():
@@ -423,6 +449,8 @@ def audit_all(
         "source_hashes_verified": hash_verified,
         "glyph_values_checked": glyphs_verified,
         "source_values_recomputed": source_values,
+        "interval_artists_verified": interval_checks,
+        "sample_labels_verified": label_checks,
         "binding_version": (lineage or {}).get("binding_version"),
         "warnings": data_warnings,
         "svg_dom_values_verified": svg_value_verified,
@@ -498,6 +526,19 @@ def audit_all(
     elif pdf_path:
         exp_warnings.append(f"PDF file not found: {pdf_path}")
 
+    hashes = {key:sha256_file(path) for key,path in
+              (("svg",svg_path),("pdf",pdf_path),("png",png_path),("lineage",lineage_path)) if path and path.is_file()}
+    recorded = (lineage or {}).get("render_sha256", {})
+    if recorded and not regenerated:
+        same_svg = hashes["svg"] == recorded.get("svg")
+        for kind in ("pdf","png"):
+            if kind not in hashes or kind not in recorded:
+                continue
+            same_export = hashes[kind] == recorded[kind]
+            if same_svg and not same_export:
+                exp_errors.append(f"{kind} is from another render. Use the matching export or re-export from SVG.")
+            if not same_svg and same_export:
+                exp_warnings.append(f"SVG changed but {kind} did not. Inspect edits and use --reexport if needed.")
     errors.extend(exp_errors)
     warnings.extend(exp_warnings)
     cp_export = {
@@ -511,6 +552,7 @@ def audit_all(
     verdict = "FAIL" if errors else ("WARN" if warnings else "PASS")
     return {
         "verdict": verdict,
+        "artifact_sha256": hashes,
         "svg": str(svg_path),
         "checkpoints": {
             "1_scientific_entities": cp_entities,
@@ -550,7 +592,7 @@ def main() -> int:
     if args.reexport:
         reexp = export_svg_preview(svg_p, png_p, pdf_p, float(preset["width_mm"]), max(args.dpi, int(preset["min_dpi"])))
 
-    report = audit_all(svg_p, png_p, pdf_p, lin_p, args.preset)
+    report = audit_all(svg_p, png_p, pdf_p, lin_p, args.preset, regenerated=bool(args.reexport))
     if reexp is not None:
         report["reexport"] = reexp
         for kind, details in reexp.items():

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 from datetime import datetime, timezone
@@ -80,6 +81,22 @@ def main() -> int:
     changelog = load_opt(args.changelog_json)
     extra = load_opt(args.extra_fields) or {}
 
+    issues = []
+    if not ed_ok:
+        issues.append("No editable source supplied.")
+    if args.audit_json and (not audit or audit.get("verdict") == "FAIL"):
+        issues.append("Missing or failed chart audit.")
+    if args.lineage_json and not lineage:
+        issues.append("Missing source lineage.")
+    if case_id == "unknown_case":
+        issues.append("Missing case identity.")
+    versions = (audit or {}).get("artifact_sha256", {})
+    for fmt, expected in versions.items():
+        candidates = [e["path"] for e in ed_ok + ex_ok if e["format"] == fmt]
+        if fmt == "lineage" and lineage:
+            candidates = [args.lineage_json]
+        if candidates and not any(hashlib.sha256(Path(f).read_bytes()).hexdigest()==expected for f in candidates):
+            issues.append(f"{fmt} differs from audited files. Rebuild or repeat the audit.")
     uncertainties: List[Any] = list(args.uncertainty)
     if audit and audit.get("warnings"):
         for w in audit["warnings"]:
@@ -166,11 +183,17 @@ def main() -> int:
             else:
                 missing_keys.append(ck)
 
+    for key in contract_keys:
+        if key in result and (result[key] is None or result[key] == ""):
+            missing_keys.append(key)
+    if (issues or missing_keys) and result["status"] == "completed":
+        result["status"] = "partial"
     result["contract_check"] = {
+        "verification_errors": issues,
         "declared_contract_keys": contract_keys,
         "missing_contract_keys": missing_keys,
         "missing_artifacts": ed_miss + ex_miss,
-        "all_verified": (not missing_keys) and (not ed_miss) and (not ex_miss),
+        "all_verified": (not issues) and (not missing_keys) and (not ed_miss) and (not ex_miss),
     }
 
     out_p = Path(args.out)
@@ -179,7 +202,7 @@ def main() -> int:
     print(json.dumps({"status": result["status"], "out": str(out_p), "case_id": case_id, "contract_check": result["contract_check"]}, ensure_ascii=False, indent=2))
     if ed_miss:
         return 1
-    if args.strict_contract and (missing_keys or ex_miss):
+    if args.strict_contract and (issues or missing_keys or ex_miss):
         return 1
     return 0
 

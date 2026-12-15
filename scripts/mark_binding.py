@@ -42,6 +42,11 @@ def bind_marks(root, lineage):
             node.set("id", mark["gid"])
             elements[mark["gid"]] = node
     for panel in lineage["panels"]:
+        for bundle in panel.get("interval_groups", []):
+            for gid in bundle["artists"]:
+                if gid not in elements:
+                    raise ValueError(f"Missing uncertainty artist {gid}")
+            bundle["geometry"] = {gid:geometry(elements[gid]) for gid in bundle["artists"]}
         cols = panel["columns_used"]
         for mark in panel["glyphs"]:
             if mark.get("plotted_value") is None:
